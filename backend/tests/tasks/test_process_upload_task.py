@@ -4,8 +4,13 @@ Tests for process_aws_upload Celery task.
 Tests XML file processing from S3 for Apple Health data imports.
 """
 
+import threading
+from collections.abc import Callable
+from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock
 from uuid import uuid4
 
@@ -27,9 +32,29 @@ from app.schemas.model_crud.activities.data_point_series import TimeSeriesSample
 from app.schemas.model_crud.activities.event_record import EventRecordCreate
 from app.schemas.model_crud.activities.event_record_detail import EventRecordDetailCreate
 from app.schemas.providers.apple.apple_xml import CompletedPart
+from app.schemas.sync_status import DataTypeKind, DataTypeOutcome, SyncScope, SyncStatus
+from app.schemas.webhooks.event_types import WebhookEventType
 from app.utils.exceptions import AppError, InvalidInputError, NotFoundError, ServiceUnavailableError
 from tests.factories import UserFactory
 from tests.utils.aws import mock_s3_client
+
+
+class _InlineThread:
+    """Run sync webhook dispatch inline so assertions do not race the daemon thread."""
+
+    def __init__(
+        self,
+        target: Callable[..., None],
+        args: tuple[object, ...] = (),
+        kwargs: dict[str, object] | None = None,
+        **_ignored: object,
+    ) -> None:
+        self._target = target
+        self._args = args
+        self._kwargs = kwargs or {}
+
+    def start(self) -> None:
+        self._target(*self._args, **self._kwargs)
 
 
 class TestProcessUploadTask:
@@ -383,6 +408,159 @@ class TestProcessUploadTask:
             )
 
         mock_process.assert_not_called()
+
+    def test_s3_upload_records_data_type_outcomes_with_written_spans(self, mocker: MockerFixture, db: Session) -> None:
+        """S3 XML imports record per-type outcomes and written spans like direct uploads."""
+        sample_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+<HealthData locale="en_US">
+  <Record type="HKQuantityTypeIdentifierHeartRate" sourceName="Apple Watch" unit="count/min"
+          startDate="2026-02-01 09:00:00 +0000" endDate="2026-02-01 09:00:00 +0000" value="65"/>
+  <Record type="HKQuantityTypeIdentifierHeartRate" sourceName="Apple Watch" unit="count/min"
+          startDate="2026-02-04 17:15:00 +0000" endDate="2026-02-04 17:15:00 +0000" value="80"/>
+  <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="Apple Watch"
+          startDate="2026-02-02 22:30:00 +0000" endDate="2026-02-03 06:00:00 +0000"
+          value="HKCategoryValueSleepAnalysisAsleepDeep"/>
+  <Workout workoutActivityType="HKWorkoutActivityTypeCycling" duration="45" durationUnit="min"
+           sourceName="Apple Watch"
+           startDate="2026-02-03 07:00:00 +0000" endDate="2026-02-03 07:45:00 +0000"/>
+</HealthData>
+"""
+        user = UserFactory()
+        db.commit()
+
+        mock_get_s3_client = mocker.patch(
+            "app.integrations.celery.tasks.process_aws_upload_task.get_s3_client", autospec=True
+        )
+        mock_session_local = mocker.patch(
+            "app.integrations.celery.tasks.process_aws_upload_task.SessionLocal", autospec=True
+        )
+        mocker.patch("app.integrations.celery.tasks.process_aws_upload_task.emit_sync_started", autospec=True)
+        mock_completed = mocker.patch(
+            "app.integrations.celery.tasks.process_aws_upload_task.emit_sync_completed", autospec=True
+        )
+        mock_record_types = mocker.patch(
+            "app.integrations.celery.tasks.process_aws_upload_task.try_record_data_types", autospec=True
+        )
+        mocker.patch(
+            "app.integrations.celery.tasks.process_aws_upload_task.save_sleep", autospec=True, return_value=True
+        )
+
+        mock_s3 = mock_s3_client()
+        mock_s3.get_object.return_value = {"Body": BytesIO(sample_xml)}
+        mock_get_s3_client.return_value = mock_s3
+
+        mock_session_local.return_value.__enter__ = MagicMock(return_value=db)
+        mock_session_local.return_value.__exit__ = MagicMock(return_value=None)
+
+        result = process_aws_upload("test-bucket", f"{user.id}/raw/export.xml", str(user.id))
+
+        assert type(result) is dict
+        assert result["status"] == "success"
+        mock_completed.assert_called_once()
+        assert mock_completed.call_args.kwargs["status"] == SyncStatus.SUCCESS
+        assert mock_completed.call_args.kwargs["items_processed"] == 4
+
+        mock_record_types.assert_called_once()
+        outcomes: list[DataTypeOutcome] = mock_record_types.call_args.args[1]
+        assert mock_record_types.call_args.kwargs["scope"] == SyncScope.HISTORICAL
+
+        by_type = {o.data_type: o for o in outcomes}
+        assert set(by_type) == {"heart_rate", "workouts", "sleep"}
+
+        assert by_type["heart_rate"].kind == DataTypeKind.SERIES
+        assert by_type["heart_rate"].native_type == "HKQuantityTypeIdentifierHeartRate"
+        assert by_type["heart_rate"].covered_start == datetime(2026, 2, 1, 9, 0, tzinfo=timezone.utc)
+        assert by_type["heart_rate"].covered_end == datetime(2026, 2, 4, 17, 15, tzinfo=timezone.utc)
+        assert by_type["heart_rate"].items_inserted == 2
+
+        assert by_type["workouts"].kind == DataTypeKind.EVENT
+        assert by_type["workouts"].covered_start == datetime(2026, 2, 3, 7, 0, tzinfo=timezone.utc)
+        assert by_type["workouts"].covered_end == datetime(2026, 2, 3, 7, 45, tzinfo=timezone.utc)
+
+        assert by_type["sleep"].kind == DataTypeKind.EVENT
+        assert by_type["sleep"].covered_start == datetime(2026, 2, 2, 22, 30, tzinfo=timezone.utc)
+        assert by_type["sleep"].covered_end == datetime(2026, 2, 3, 6, 0, tzinfo=timezone.utc)
+
+    def test_s3_upload_dispatches_sync_data_type_completed_webhooks_with_written_spans(
+        self, mocker: MockerFixture, db: Session
+    ) -> None:
+        """S3 XML imports emit sync.data_type.completed webhooks with written spans before sync.completed."""
+        sample_xml = b"""<?xml version="1.0" encoding="UTF-8"?>
+<HealthData locale="en_US">
+  <Record type="HKQuantityTypeIdentifierHeartRate" sourceName="Apple Watch" unit="count/min"
+          startDate="2026-02-01 09:00:00 +0000" endDate="2026-02-01 09:00:00 +0000" value="65"/>
+  <Record type="HKQuantityTypeIdentifierHeartRate" sourceName="Apple Watch" unit="count/min"
+          startDate="2026-02-04 17:15:00 +0000" endDate="2026-02-04 17:15:00 +0000" value="80"/>
+  <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="Apple Watch"
+          startDate="2026-02-02 22:30:00 +0000" endDate="2026-02-03 06:00:00 +0000"
+          value="HKCategoryValueSleepAnalysisAsleepDeep"/>
+  <Workout workoutActivityType="HKWorkoutActivityTypeCycling" duration="45" durationUnit="min"
+           sourceName="Apple Watch"
+           startDate="2026-02-03 07:00:00 +0000" endDate="2026-02-03 07:45:00 +0000"/>
+</HealthData>
+"""
+        user = UserFactory()
+        db.commit()
+        dispatched: list[tuple[str, dict[str, Any]]] = []
+
+        def _capture_dispatch(event_type: str, payload: dict[str, Any], **_kwargs: Any) -> None:
+            dispatched.append((str(event_type), payload))
+
+        mock_get_s3_client = mocker.patch(
+            "app.integrations.celery.tasks.process_aws_upload_task.get_s3_client", autospec=True
+        )
+        mock_task_session = mocker.patch(
+            "app.integrations.celery.tasks.process_aws_upload_task.SessionLocal", autospec=True
+        )
+        mock_status_session = mocker.patch("app.services.sync_status_service.SessionLocal", autospec=True)
+        mocker.patch(
+            "app.services.sync_status_service.threading",
+            SimpleNamespace(Thread=_InlineThread, Event=threading.Event),
+        )
+        mocker.patch("app.services.outgoing_webhooks.events._dispatch", side_effect=_capture_dispatch)
+
+        mock_s3 = mock_s3_client()
+        mock_s3.get_object.return_value = {"Body": BytesIO(sample_xml)}
+        mock_get_s3_client.return_value = mock_s3
+
+        mock_task_session.return_value.__enter__ = MagicMock(return_value=db)
+        mock_task_session.return_value.__exit__ = MagicMock(return_value=None)
+        mock_status_session.return_value.__enter__ = MagicMock(return_value=db)
+        mock_status_session.return_value.__exit__ = MagicMock(return_value=None)
+
+        result = process_aws_upload("test-bucket", f"{user.id}/raw/export-webhooks.xml", str(user.id))
+
+        assert result["status"] == "success"
+        event_types = [et for et, _ in dispatched]
+        dt_events = [
+            payload["data"] for et, payload in dispatched if et == str(WebhookEventType.SYNC_DATA_TYPE_COMPLETED)
+        ]
+        by_type = {item["data_type"]: item for item in dt_events}
+
+        assert set(by_type) == {"heart_rate", "workouts", "sleep"}
+        assert by_type["heart_rate"]["kind"] == "series"
+        assert by_type["heart_rate"]["native_data_type"] == "HKQuantityTypeIdentifierHeartRate"
+        assert by_type["heart_rate"]["written"] == {
+            "start": "2026-02-01T09:00:00+00:00",
+            "end": "2026-02-04T17:15:00+00:00",
+        }
+        assert by_type["heart_rate"]["coverage"] == {
+            "start": "2026-02-01T09:00:00+00:00",
+            "end": "2026-02-04T17:15:00+00:00",
+        }
+        assert by_type["workouts"]["kind"] == "event"
+        assert by_type["workouts"]["written"] == {
+            "start": "2026-02-03T07:00:00+00:00",
+            "end": "2026-02-03T07:45:00+00:00",
+        }
+        assert by_type["sleep"]["kind"] == "event"
+        assert by_type["sleep"]["written"] == {
+            "start": "2026-02-02T22:30:00+00:00",
+            "end": "2026-02-03T06:00:00+00:00",
+        }
+        last_dt_idx = max(i for i, et in enumerate(event_types) if et == str(WebhookEventType.SYNC_DATA_TYPE_COMPLETED))
+        completed_idx = event_types.index(str(WebhookEventType.SYNC_COMPLETED))
+        assert last_dt_idx < completed_idx
 
 
 class TestImportXmlData:
