@@ -11,11 +11,17 @@ from sqlalchemy.orm import Session
 from app.constants.celery_tasks import CeleryTask
 from app.database import SessionLocal
 from app.integrations.redis_client import get_redis_client
-from app.schemas.providers.apple.apple_xml import CompletedPart
+from app.schemas.providers.apple.apple_xml import CompletedPart, XMLParseStats
 from app.schemas.sync_status import SyncRunContext, SyncScope, SyncSource, SyncStatus
 from app.services import event_record_service
 from app.services.providers.apple.apple_xml.aws_service import get_s3_client
 from app.services.providers.apple.apple_xml.multipart_upload_service import multipart_upload_service
+from app.services.providers.apple.apple_xml.outcomes import (
+    build_xml_outcomes,
+    record_series_chunk,
+    record_sleep_chunk_saved,
+    record_workout_saved,
+)
 from app.services.providers.apple.apple_xml.xml_service import XMLService
 from app.services.sdk.sleep_service import save_sleep
 from app.services.sync_status_service import (
@@ -23,6 +29,8 @@ from app.services.sync_status_service import (
     emit_sync_failed,
     emit_sync_started,
     new_run_id,
+    run_status_from,
+    try_record_data_types,
 )
 from app.services.timeseries_service import timeseries_service
 from app.services.user_service import user_service
@@ -40,6 +48,19 @@ from app.utils.structured_logging import get_logger
 logger = get_logger(__name__)
 
 IMPORT_STATE_TTL_SECONDS = 7 * 24 * 60 * 60
+
+
+class _AWSImportResult(dict[str, str]):
+    """Task result mapping that also carries parse/write stats for sync-run tracking.
+
+    Subclasses ``dict`` so callers, tests, and JSON persistence see the plain result dict.
+    """
+
+    stats: XMLParseStats | None
+
+    def __init__(self, payload: dict[str, str], stats: XMLParseStats | None = None) -> None:
+        super().__init__(payload)
+        self.stats = stats
 
 
 def _import_state_key(bucket_name: str, object_key: str, user_id: str) -> str:
@@ -213,14 +234,26 @@ def _run_import_task(
             result = _process_aws_upload(bucket_name, object_key, user_id)
         _store_completed_import(bucket_name, object_key, user_id, result)
         if user_uuid is not None:
+            stats = result.stats if isinstance(result, _AWSImportResult) else None
+            outcomes = build_xml_outcomes(stats) if stats is not None else []
+            run_status = (
+                SyncStatus.SKIPPED
+                if result["status"] == "skipped"
+                else (run_status_from(outcomes) if outcomes else SyncStatus.SUCCESS)
+            )
+            if outcomes:
+                # Before the run's terminal event so consumers acting on sync.completed
+                # already see every per-type outcome in sync history.
+                try_record_data_types(run.run_id, outcomes, scope=run.scope)
             emit_sync_completed(
                 user_uuid,
                 "apple",
                 run.source,
                 scope=run.scope,
                 run_id=run.run_id,
-                status=SyncStatus.SKIPPED if result["status"] == "skipped" else SyncStatus.SUCCESS,
+                status=run_status,
                 message=result.get("message") or result.get("reason") or "Apple Health XML import completed",
+                items_processed=stats.total_items_processed() if stats is not None else None,
                 metadata=metadata,
             )
         return result
@@ -274,20 +307,23 @@ def _process_aws_upload(bucket_name: str, object_key: str, user_id: str) -> dict
         response: dict[str, Any] = s3_client.get_object(Bucket=bucket_name, Key=object_key)
         body: BinaryIO = response["Body"]
         try:
-            _import_xml_data(db, body, user_id)
+            stats = _import_xml_data(db, body, user_id)
         except Exception:
             db.rollback()
             raise
         finally:
             body.close()
 
-        return {
-            "bucket": bucket_name,
-            "input_key": object_key,
-            "user_id": user_id,
-            "status": "success",
-            "message": "Import completed successfully",
-        }
+        return _AWSImportResult(
+            {
+                "bucket": bucket_name,
+                "input_key": object_key,
+                "user_id": user_id,
+                "status": "success",
+                "message": "Import completed successfully",
+            },
+            stats=stats if isinstance(stats, XMLParseStats) else None,
+        )
 
 
 @shared_task(name=CeleryTask.PROCESS_AWS_UPLOAD, bind=True, acks_late=True, reject_on_worker_lost=True, max_retries=3)
@@ -378,25 +414,41 @@ def complete_and_process_aws_upload(
     )
 
 
-def _import_xml_data(db: Session, xml_source: str | Path | BinaryIO, user_id: str) -> None:
+def _import_xml_data(db: Session, xml_source: str | Path | BinaryIO, user_id: str) -> XMLParseStats:
     """
-    Parse XML file and import data to database using XMLExporter.
+    Parse XML file and import data to database using XMLService.
 
     Args:
         db: Database session
         xml_source: Path or binary stream containing the XML file
         user_id: User ID to associate with the data
+
+    Returns:
+        XMLParseStats with parsing statistics and written spans
     """
     normalized_source = Path(xml_source) if isinstance(xml_source, str) else xml_source
     xml_service = XMLService(normalized_source)
+    fallback_stats = XMLParseStats()
 
     for time_series_records, workouts, sync_request in xml_service.parse_xml(user_id):
+        raw_stats = getattr(xml_service, "stats", None)
+        stats = raw_stats if isinstance(raw_stats, XMLParseStats) else fallback_stats
+        if stats.workouts_saved is None:
+            stats.workouts_saved = 0
+        if stats.sleep_saved is None:
+            stats.sleep_saved = 0
+
         for record, detail in workouts:
             created_record = event_record_service.create(db, record)
             detail_for_record = detail.model_copy(update={"record_id": created_record.id})
             event_record_service.create_detail(db, detail_for_record)
+            record_workout_saved(stats, record)
         if time_series_records:
-            timeseries_service.bulk_create_samples(db, time_series_records)
+            counts = timeseries_service.bulk_create_samples(db, time_series_records)
+            record_series_chunk(stats, counts)
             db.commit()
-        if sync_request and sync_request.data.sleep:
-            save_sleep(db, sync_request, user_id)
+        if sync_request and sync_request.data.sleep and save_sleep(db, sync_request, user_id):
+            record_sleep_chunk_saved(stats, sync_request.data.sleep)
+
+    raw_stats = getattr(xml_service, "stats", None)
+    return raw_stats if isinstance(raw_stats, XMLParseStats) else fallback_stats

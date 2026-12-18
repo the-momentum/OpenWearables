@@ -28,6 +28,7 @@ from .multipart import (
     recommended_part_size,
 )
 from .stats import (
+    SeriesWriteMetric,
     XMLParseStats,
 )
 
@@ -59,6 +60,7 @@ __all__ = [
     "DEFAULT_PART_SIZE",
     "recommended_part_size",
     # ParseStats
+    "SeriesWriteMetric",
     "XMLParseStats",
     "SNSNotification",
 ]

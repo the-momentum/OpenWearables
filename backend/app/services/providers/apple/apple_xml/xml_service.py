@@ -37,6 +37,8 @@ _ENERGY_SERIES = {
 
 
 class XMLService:
+    stats: XMLParseStats
+
     def __init__(self, source: str | Path | BinaryIO):
         self.xml_source = source
         self.chunk_size: int = settings.xml_chunk_size
@@ -191,7 +193,11 @@ class XMLService:
         # Parse the value - skip record if invalid
         value = self._parse_decimal_value(document.get("value"), metric_type)
         if value is None:
-            self.stats.records.skip(f"invalid_value:{metric_type}")
+            self.stats.skip_record(
+                f"invalid_value:{metric_type}",
+                series_type=series_type.value,
+                native_type=metric_type,
+            )
             return None
 
         # Parse date fields
@@ -204,13 +210,21 @@ class XMLService:
                 metric_type=metric_type,
                 error=str(e),
             )
-            self.stats.records.skip(f"invalid_date:{metric_type}")
+            self.stats.skip_record(
+                f"invalid_date:{metric_type}",
+                series_type=series_type.value,
+                native_type=metric_type,
+            )
             return None
 
         # Check required date field
         if "startDate" not in document:
             logger.warning("Missing startDate for metric type", provider="apple_xml", metric_type=metric_type)
-            self.stats.records.skip(f"missing_startDate:{metric_type}")
+            self.stats.skip_record(
+                f"missing_startDate:{metric_type}",
+                series_type=series_type.value,
+                native_type=metric_type,
+            )
             return None
 
         # Apple exports values in the user's display unit (km, lb, mmol/L, degF...); one in a unit that
@@ -219,7 +233,11 @@ class XMLService:
         if raw_unit is not None:
             converted = UnitConverter.to_series_unit(series_type, value, raw_unit)
             if converted is None:
-                self.stats.records.skip(f"unconvertible_unit:{series_type.value}:{raw_unit}")
+                self.stats.skip_record(
+                    f"unconvertible_unit:{series_type.value}:{raw_unit}",
+                    series_type=series_type.value,
+                    native_type=metric_type,
+                )
                 return None
             value = converted
 
@@ -437,16 +455,22 @@ class XMLService:
                     if record_create is not None:
                         time_series_records.append(record_create)
                         self.stats.records.mark_processed()
+                        self.stats.record_series_native_type(record_create.series_type.value, record.get("type"))
                 except Exception as e:
                     # Catch any unexpected errors to prevent entire import from failing
                     metric_type = elem.attrib.get("type", "unknown")
+                    series_type = get_series_type_from_metric_type(metric_type)
                     logger.warning(
                         "Unexpected error parsing record - skipping",
                         provider="apple_xml",
                         metric_type=metric_type,
                         error=str(e),
                     )
-                    self.stats.records.skip(f"unexpected_error:{type(e).__name__}")
+                    self.stats.skip_record(
+                        f"unexpected_error:{type(e).__name__}",
+                        series_type=series_type.value if series_type else None,
+                        native_type=metric_type if series_type else None,
+                    )
                 finally:
                     elem.clear()
 

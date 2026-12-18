@@ -11,14 +11,17 @@ from app.constants.celery_tasks import CeleryTask
 from app.database import SessionLocal
 from app.schemas.providers.apple.apple_xml import XMLParseStats
 from app.schemas.sync_status import (
-    DataTypeKind,
-    DataTypeOutcome,
     SyncRunContext,
     SyncScope,
     SyncSource,
-    SyncStatus,
 )
 from app.services import event_record_service
+from app.services.providers.apple.apple_xml.outcomes import (
+    build_xml_outcomes,
+    record_series_chunk,
+    record_sleep_chunk_saved,
+    record_workout_saved,
+)
 from app.services.providers.apple.apple_xml.xml_service import XMLService
 from app.services.sdk.sleep_service import save_sleep
 from app.services.sync_status_service import (
@@ -36,36 +39,7 @@ from app.utils.structured_logging import get_logger
 
 logger = get_logger(__name__)
 
-
-def _xml_outcomes(stats: XMLParseStats) -> list[DataTypeOutcome]:
-    """Per-collection outcomes for an XML import.
-
-    The XML parser counts per collection rather than per series type, and only tracks
-    what it parsed, so reported_records is the parsed count and there is no
-    inserted/updated split.
-    """
-    outcomes = []
-    for name, metric in (("records", stats.records), ("workouts", stats.workouts), ("sleep", stats.sleep)):
-        if not metric.processed and not metric.skipped:
-            continue
-        match (bool(metric.processed), bool(metric.skipped)):
-            case (False, _):
-                status = SyncStatus.FAILED
-            case (_, True):
-                status = SyncStatus.PARTIAL
-            case _:
-                status = SyncStatus.SUCCESS
-        outcomes.append(
-            DataTypeOutcome(
-                data_type=name,
-                kind=DataTypeKind.TASK,
-                native_type=name,
-                status=status,
-                reported_records=metric.processed,
-                error=", ".join(f"{reason}: {count}" for reason, count in metric.reasons.most_common(3)) or None,
-            )
-        )
-    return outcomes
+_xml_outcomes = build_xml_outcomes
 
 
 @shared_task(name=CeleryTask.PROCESS_XML_UPLOAD)
@@ -116,6 +90,9 @@ def process_xml_upload(file_contents: bytes, filename: str, user_id: str) -> dic
 
             if user_uuid is not None:
                 outcomes = _xml_outcomes(stats)
+                # Before the run's terminal event so consumers acting on sync.completed
+                # already see every per-type outcome in sync history.
+                try_record_data_types(run.run_id, outcomes, scope=run.scope)
                 emit_sync_completed(
                     user_uuid,
                     "apple",
@@ -124,10 +101,9 @@ def process_xml_upload(file_contents: bytes, filename: str, user_id: str) -> dic
                     run_id=run.run_id,
                     status=run_status_from(outcomes),
                     message="Apple Health XML import completed",
-                    items_processed=stats.records.processed + stats.workouts.processed + stats.sleep.processed,
+                    items_processed=stats.total_items_processed(),
                     metadata={"filename": filename},
                 )
-                try_record_data_types(run.run_id, outcomes, scope=run.scope)
 
             return {
                 "user_id": user_id,
@@ -187,11 +163,17 @@ def _import_xml_data(db: Session, xml_path: str, user_id: str) -> XMLParseStats:
     xml_service = XMLService(Path(xml_path))
 
     for time_series_records, workouts, sync_request in xml_service.parse_xml(user_id):
+        if xml_service.stats.workouts_saved is None:
+            xml_service.stats.workouts_saved = 0
+        if xml_service.stats.sleep_saved is None:
+            xml_service.stats.sleep_saved = 0
+
         for record, detail in workouts:
             try:
                 created_record = event_record_service.create(db, record)
                 detail_for_record = detail.model_copy(update={"record_id": created_record.id})
                 event_record_service.create_detail(db, detail_for_record)
+                record_workout_saved(xml_service.stats, record)
             except Exception as e:
                 logger.error(
                     "Failed to save workout record - skipping",
@@ -204,10 +186,11 @@ def _import_xml_data(db: Session, xml_path: str, user_id: str) -> XMLParseStats:
                 xml_service.stats.workouts.skip(f"db_error:{type(e).__name__}")
 
         if time_series_records:
-            timeseries_service.bulk_create_samples(db, time_series_records)
+            counts = timeseries_service.bulk_create_samples(db, time_series_records)
+            record_series_chunk(xml_service.stats, counts)
             db.commit()
 
-        if sync_request and sync_request.data.sleep:
-            save_sleep(db, sync_request, user_id)
+        if sync_request and sync_request.data.sleep and save_sleep(db, sync_request, user_id):
+            record_sleep_chunk_saved(xml_service.stats, sync_request.data.sleep)
 
     return xml_service.stats
