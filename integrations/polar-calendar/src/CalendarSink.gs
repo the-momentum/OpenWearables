@@ -245,8 +245,13 @@ function upsertHealineDay_(calendar, events, summary) {
         calendarDataBlock_(dailyCalendarData_(summary)) + '\n[healine-day:' + summary.date + ']';
       var head = 'Healine · ' + summary.date + ' 하루 요약\n' + summary.guidance;
       // Keep the short training and measurement lines when they still fit with the notes.
-      var extra = compactSleepLines_(summary).concat(trainingLines_(summary), measurementLines_(summary)).join('\n');
-      return head.length + extra.length + tail.length + (notesLength || 0) <= 8000 ? head + extra + tail : head + tail;
+      // The sleep comparison goes first when space runs out, so it never costs the lines that already fit.
+      var sleepLines = compactSleepLines_(summary), comparisonLine = sleepComparisonLine_(summary.sleepComparison);
+      var otherLines = trainingLines_(summary).concat(measurementLines_(summary));
+      var fitting = [sleepLines.concat(comparisonLine || [], otherLines), sleepLines.concat(otherLines)].map(function (lines) {
+        return head + lines.join('\n') + tail;
+      }).filter(function (text) { return text.length + (notesLength || 0) <= 8000; });
+      return fitting.length ? fitting[0] : head + tail;
     },
     color: summary.recoveryIndicator === null ? CalendarApp.EventColor.GRAY :
       summary.recoveryIndicator <= 3 ? CalendarApp.EventColor.ORANGE : CalendarApp.EventColor.GREEN
@@ -268,6 +273,15 @@ function compactSleepLines_(summary) {
   }).filter(function (part) { return part !== null; });
   if (parts.length) line += ' · ' + parts.join(' · ') + ' (/100 점수)';
   return ['', line];
+}
+
+// Null until three earlier nights were received, because the medians do not exist before that.
+function sleepComparisonLine_(comparison) {
+  if (!comparison || comparison.medianDurationMinutes === null) return null;
+  var noonClock = (comparison.medianStartFromNoonMinutes + 720) % 1440;
+  return '  이전 ' + comparison.nights + '밤 중앙값: 시작 ' + ('0' + Math.floor(noonClock / 60)).slice(-2) + ':' +
+    ('0' + noonClock % 60).slice(-2) + ' · 길이 ' + durationText_(comparison.medianDurationMinutes) +
+    ' → 시작 ' + signed_(comparison.startShiftMinutes) + '분 · 길이 ' + signed_(comparison.durationChangeMinutes) + '분';
 }
 
 function workoutCalendarData_(workout, compact) {
@@ -405,13 +419,9 @@ function dailyDescription_(summary) {
   if (summary.sleep) {
     lines.push('수면 구간: ' + clockTime_(summary.sleep.startMs) + '–' + clockTime_(summary.sleep.endMs) +
       ' (' + durationText_(summary.sleep.durationMinutes) + ', 중간 각성 포함)');
-    var sc = summary.sleepComparison;
-    if (sc && sc.medianDurationMinutes !== null) {
-      var noonClock = (sc.medianStartFromNoonMinutes + 720) % 1440;
-      lines.push('  이전 ' + sc.nights + '밤 중앙값: 시작 ' + ('0' + Math.floor(noonClock / 60)).slice(-2) + ':' +
-        ('0' + noonClock % 60).slice(-2) + ' · 길이 ' + durationText_(sc.medianDurationMinutes) +
-        ' → 시작 ' + signed_(sc.startShiftMinutes) + '분 · 길이 ' + signed_(sc.durationChangeMinutes) + '분');
-    } else if (sc) lines.push('  이전 밤 ' + sc.nights + '개 (3밤부터 시작·길이 비교)');
+    var sc = summary.sleepComparison, comparisonLine = sleepComparisonLine_(sc);
+    if (comparisonLine) lines.push(comparisonLine);
+    else if (sc) lines.push('  이전 밤 ' + sc.nights + '개 (3밤부터 시작·길이 비교)');
     if (summary.sleep.score !== null) lines.push('Polar 수면 점수: ' + round_(summary.sleep.score, 1) + '/100');
     var scores = summary.sleep.scores || {};
     [['수면 견고성', 'groupSolidityScore'], ['수면 연속성', 'continuityScore'],
