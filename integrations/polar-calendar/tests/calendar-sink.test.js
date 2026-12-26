@@ -440,6 +440,28 @@ test('compacted day summary keeps the sleep interval and low Polar sleep scores'
   assert.equal(c.compactSleepLines_({sleep:null}).length,0);
 });
 
+test('compacted day summary compares sleep with previous nights and drops only that line when space runs out', () => {
+  const {c,calendar}=setup();
+  const night=(date,start,minutes)=>({date,startMs:Date.parse(start),endMs:Date.parse(start)+minutes*60000,durationMinutes:minutes});
+  const history=[night('2026-11-06','2026-11-06T05:20:00+09:00',441),night('2026-11-07','2026-11-07T05:00:00+09:00',430),
+    night('2026-11-08','2026-11-08T06:10:00+09:00',450)];
+  const today=night('2026-11-09','2026-11-09T03:51:00+09:00',466);
+  let spec;
+  c.upsertManagedEvent_=(_calendar,_events,value)=>{ spec=value; };
+  const compact=(nights,notesLength)=>{
+    c.upsertHealineDay_(calendar,[],c.buildDailySummary_('2026-11-09',[],{sleeps:[today],sleepHistory:nights}));
+    return spec.compactDescription(notesLength);
+  };
+  const comparison='이전 3밤 중앙값: 시작 05:20 · 길이 7시간 21분 → 시작 -89분 · 길이 +25분';
+  const full=compact(history,0);
+  assert.ok(full.includes(comparison));
+  assert.ok(compact(history,8000-full.length).includes(comparison));
+  const tight=compact(history,8001-full.length);
+  assert.ok(!tight.includes(comparison));
+  assert.ok(tight.includes('수면 구간 03:51–11:37'));
+  assert.ok(!compact(history.slice(0,2),0).includes('밤 중앙값'));
+});
+
 test('a day summary lists workouts already on the calendar when this run received none', () => {
   const {c,calendar,saved}=setup();
   const day=c.buildDailySummary_('2026-12-07',[],{workoutAccess:'granted'});
