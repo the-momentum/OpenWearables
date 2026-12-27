@@ -456,12 +456,27 @@ function refreshHealineSleepEvents() {
     if (!isHealinePlatformConnected_()) throw new Error('먼저 기존 Healine 서버를 연결하세요.');
     var props = PropertiesService.getUserProperties(), property = 'HEALINE_SLEEP_REFRESH_NEXT';
     var today = formatIsoDate_(new Date()), calendar = getOrCreateHealineCalendar_();
-    var events = calendar.getEvents(new Date(localDayStartMs_(addIsoDays_(today, -90))),
+    var all = calendar.getEvents(new Date(localDayStartMs_(addIsoDays_(today, -400))),
       new Date(localDayStartMs_(addIsoDays_(today, 1))));
-    var keys = events.map(function (event) { return event.getTag('healineSleep'); }).filter(Boolean);
-    var dates = Array.from(new Set(keys)).sort();
+    // Later tag lookups only need the sleep events, not the whole year.
+    var events = [], byDate = {};
+    all.forEach(function (event) {
+      var key = event.getTag('healineSleep');
+      if (!key) return;
+      events.push(event);
+      if (!byDate[key]) byDate[key] = event;
+    });
+    var dates = Object.keys(byDate).sort(), skipped = 0;
     var next = props.getProperty(property);
-    var pending = dates.filter(function (date) { return !next || date >= next; });
+    var pending = dates.filter(function (date) {
+      // Detailed events are left alone; one that could not get its stages is tried again.
+      var text = byDate[date].getDescription();
+      if (text.indexOf('Polar 수면 기록 · ' + date) >= 0 && text.indexOf('단계 자료: 미수신') < 0) {
+        skipped += 1;
+        return false;
+      }
+      return !next || date >= next;
+    });
     var deadline = Date.now() + 240000, updated = [], excluded = [];
     while (pending.length && Date.now() < deadline) {
       var date = pending[0];
@@ -486,7 +501,7 @@ function refreshHealineSleepEvents() {
     }
     if (pending.length) props.setProperty(property, pending[0]);
     else props.deleteProperty(property);
-    var report = { targetDates: dates.length, updated: updated, excluded: excluded, remainingDates: pending.length };
+    var report = { targetDates: dates.length, skipped: skipped, updated: updated, excluded: excluded, remainingDates: pending.length };
     console.log(JSON.stringify(report));
     return report;
   } finally { lock.releaseLock(); }

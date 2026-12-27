@@ -190,6 +190,33 @@ test('one-time refresh rewrites existing sleep events and reports dates without 
   assert.equal(saved.length, 2);
 });
 
+test('refresh reaches events older than 90 days and skips the detailed format', () => {
+  const { c, calendar, saved, properties } = setup();
+  properties.setProperties({ HEALINE_PLATFORM_URL: 'https://h.example', HEALINE_PLATFORM_COLLECTOR_KEY: 'k' });
+  c.LockService = { getUserLock: () => ({ tryLock: () => true, releaseLock() {} }) };
+  c.getOrCreateHealineCalendar_ = () => calendar;
+  const add = (date, description) => {
+    const start = Date.parse(date + 'T00:00:00+09:00');
+    const e = new Event('old', new Date(start), new Date(start + 7 * 3600000), description);
+    e.setTag('healineSleep', date);
+    saved.push(e);
+    return e;
+  };
+  const oldDate = c.addIsoDays_(c.formatIsoDate_(new Date()), -120);
+  add(oldDate, `[healine-sleep:${oldDate}]`);
+  const done = add('2026-12-27', 'Polar 수면 기록 · 2026-12-27\n[healine-sleep:2026-12-27]');
+  add('2026-12-26', 'Polar 수면 기록 · 2026-12-26\n단계 자료: 미수신 (Polar 원본 조회 실패)\n[healine-sleep:2026-12-26]');
+  const queried = [];
+  c.readPlatformObservations_ = from => { queried.push(from); return { heartRateSamples: [], sleeps: [] }; };
+  const report = c.refreshHealineSleepEvents();
+  assert.equal(report.targetDates, 3);
+  assert.equal(report.skipped, 1);
+  const retried = [oldDate, '2026-12-26'].sort();
+  assert.deepEqual(Array.from(report.excluded, x => x.date), retried);
+  assert.deepEqual(queried, retried.map(date => c.addIsoDays_(date, -1)));
+  assert.equal(done.title, 'old');
+});
+
 test('heart rate from before the queried range is added once', () => {
   const { c, properties } = setup();
   properties.setProperties({ HEALINE_PLATFORM_URL: 'https://h.example', HEALINE_PLATFORM_COLLECTOR_KEY: 'k' });
