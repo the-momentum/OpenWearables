@@ -92,6 +92,7 @@ class OpenWearablesClient:
         start_date: str,
         end_date: str,
         limit: int = 100,
+        cursor: str | None = None,
     ) -> dict[str, Any]:
         """
         Get sleep summaries for a user within a date range.
@@ -101,16 +102,46 @@ class OpenWearablesClient:
             start_date: Start date (YYYY-MM-DD format)
             end_date: End date (YYYY-MM-DD format)
             limit: Maximum number of records to return
+            cursor: Opaque pagination cursor returned by a previous call
 
         Returns:
             Paginated response with sleep summaries
         """
-        params = {
+        params: dict[str, Any] = {
             "start_date": start_date,
             "end_date": end_date,
             "limit": limit,
         }
+        if cursor:
+            params["cursor"] = cursor
         return await self._request("GET", f"/api/v1/users/{user_id}/summaries/sleep", params=params)
+
+    async def get_sleep_events(
+        self,
+        user_id: str,
+        start_date: str,
+        end_date: str,
+        include_stages: bool = True,
+        limit: int = 10,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        """Read one page of sleep sessions, optionally including the stage timeline."""
+        params: dict[str, Any] = {"start_date": start_date, "end_date": end_date, "limit": limit}
+        if include_stages:
+            params["include"] = ["stages"]
+        if cursor:
+            params["cursor"] = cursor
+        return await self._request("GET", f"/api/v1/users/{user_id}/events/sleep", params=params)
+
+    async def get_data_coverage(
+        self,
+        user_id: str,
+        start_date: str | None = None,
+        end_date: str | None = None,
+    ) -> dict[str, Any]:
+        """Read the backend's inventory of available data types and coverage."""
+        params = {key: value for key, value in {"start_date": start_date, "end_date": end_date}.items() if value}
+        return await self._request("GET", f"/api/v1/users/{user_id}/summaries/data", params=params)
 
     async def get_workouts(
         self,

@@ -9,9 +9,22 @@ MCP (Model Context Protocol) server for Open Wearables, enabling AI assistants l
 - **get_users**: Discover users accessible via your API key
 - **get_activity_summary**: Get daily activity data (steps, calories, heart rate, intensity minutes)
 - **get_sleep_summary**: Get sleep data for a user within a date range
+- **get_sleep_events**: Read detailed sleep sessions, including raw stage timelines, with cursor pagination
+- **get_data_coverage**: Discover which metric types and history are actually stored before querying them
 - **get_workout_events**: Get workout/exercise sessions for a user within a date range
 - **get_timeseries**: Get granular time-series samples (weight, SpO2, HRV, intraday heart rate, etc.)
 - **get_menstrual_cycles**: Get menstrual cycle records (cycle day, phase, period and cycle lengths)
+
+## Sleep data completeness
+
+Sleep summaries follow cursor pagination for up to 1,000 daily records per call.
+If `truncated` is true, pass `next_cursor` back as `cursor` to continue, or query
+smaller date ranges. The summary statistics cover the returned records only.
+Detailed sleep events return one page (default 10, maximum 100 sessions); follow
+`pagination.next_cursor` to continue. Their raw fields, source details and optional
+`sleep_stage_intervals` are preserved. Day summaries retain stage totals and other
+backend metrics; fields not reported by the provider remain null. Coverage describes
+the synced backend data, not the full contents of the phone or vendor app.
 
 ## Prerequisites
 

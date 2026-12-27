@@ -10,6 +10,9 @@ from app.utils import normalize_datetime
 
 logger = logging.getLogger(__name__)
 
+# Bound each summary response to 1,000 daily records. Callers can resume with the cursor.
+_MAX_PAGES = 10
+
 # Create router for sleep-related tools
 sleep_router = FastMCP(name="Sleep Tools")
 
@@ -19,6 +22,7 @@ async def get_sleep_summary(
     user_id: str,
     start_date: str,
     end_date: str,
+    cursor: str | None = None,
 ) -> dict:
     """
     Get daily sleep summaries for a user within a date range.
@@ -34,6 +38,7 @@ async def get_sleep_summary(
                     Example: "2026-01-01"
         end_date: End date in YYYY-MM-DD format.
                   Example: "2026-01-07"
+        cursor: Resume a truncated response using its next_cursor. Omit to start at the first page.
 
     Returns:
         A dictionary containing:
@@ -44,6 +49,8 @@ async def get_sleep_summary(
           total_duration_minutes, sessions, naps, HRV/SpO2, ...). See the values
           passed through below; fields the provider does not report are null.
         - summary: Aggregate statistics (avg_duration, total_nights, etc.)
+        - truncated: Whether more records remain. Statistics cover only the returned records.
+        - next_cursor: Pass this back as cursor to continue a truncated result.
 
     Example response:
         {
@@ -114,14 +121,25 @@ async def get_sleep_summary(
         except NotFoundError as e:
             return {"error": f"User not found: {user_id}", "details": str(e)}
 
-        # Fetch sleep data
-        sleep_response = await client.get_sleep_summaries(
-            user_id=user_id,
-            start_date=start_date,
-            end_date=end_date,
-        )
-
-        records_data = sleep_response.get("data", [])
+        records_data = []
+        seen_cursors = {cursor} if cursor else set()
+        for _ in range(_MAX_PAGES):
+            sleep_response = await client.get_sleep_summaries(
+                user_id=user_id,
+                start_date=start_date,
+                end_date=end_date,
+                cursor=cursor,
+            )
+            records_data.extend(sleep_response.get("data", []))
+            pagination = sleep_response.get("pagination") or {}
+            cursor = pagination.get("next_cursor") or None
+            if not cursor:
+                if pagination.get("has_more"):
+                    raise OpenWearablesError("Sleep pagination reports more records but provides no next_cursor")
+                break
+            if cursor in seen_cursors:
+                raise OpenWearablesError("Sleep pagination returned a repeated cursor")
+            seen_cursors.add(cursor)
 
         # Transform records
         records = []
@@ -141,6 +159,7 @@ async def get_sleep_summary(
             record_out["start_datetime"] = normalize_datetime(record_out.pop("start_time", None))
             record_out["end_datetime"] = normalize_datetime(record_out.pop("end_time", None))
             record_out["source"] = source.get("provider") if isinstance(source, dict) else source
+            record_out["source_details"] = source
             records.append(record_out)
 
         # Calculate summary statistics
@@ -167,6 +186,8 @@ async def get_sleep_summary(
             "period": {"start": start_date, "end": end_date},
             "records": records,
             "summary": summary,
+            "truncated": cursor is not None,
+            "next_cursor": cursor,
         }
 
     except OpenWearablesError as e:
@@ -175,3 +196,34 @@ async def get_sleep_summary(
     except Exception as e:
         logger.exception(f"Unexpected error in get_sleep_summary: {e}")
         return {"error": f"Failed to fetch sleep summary: {e}"}
+
+
+@sleep_router.tool
+async def get_sleep_events(
+    user_id: str,
+    start_date: str,
+    end_date: str,
+    include_stages: bool = True,
+    limit: int = 10,
+    cursor: str | None = None,
+) -> dict:
+    """Get one unmodified page of detailed sleep sessions and optional sleep-stage intervals.
+
+    Use get_sleep_summary for daily comparisons. Use this tool for the actual ordered
+    awake/light/deep/REM segments, naps, timestamps, source details, and other fields
+    stored on each session. Missing provider fields remain null; they are not inferred.
+    Date-only start_date/end_date values include both boundary days, as defined by
+    the backend. Limit is 1-100 sessions (default 10) to bound timeline response size.
+    Follow pagination.next_cursor until absent to read every page. Multiple sources
+    can report the same session: inspect source details before counting sessions.
+    Raw stage intervals are wearable estimates, not a diagnosis or a measured sleep latency.
+    """
+    if not 1 <= limit <= 100:
+        return {"error": "limit must be between 1 and 100"}
+    try:
+        return await client.get_sleep_events(user_id, start_date, end_date, include_stages, limit, cursor)
+    except OpenWearablesError as e:
+        return {"error": str(e)}
+    except Exception as e:
+        logger.exception(f"Unexpected error in get_sleep_events: {e}")
+        return {"error": f"Failed to fetch sleep events: {e}"}
