@@ -197,13 +197,45 @@ function extractSleeps_(response) {
     var end = Date.parse(hypnogram.sleepEnd);
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start || end - start > 86400000) return null;
     var score = validNumber_((night.sleepScore || {}).sleepScore);
+    var stages = null, stageIssue = null;
+    try { stages = sleepStages_(hypnogram, start, end); }
+    catch (error) { stageIssue = '원본 단계 시각 확인 필요'; }
     return {
+      stages: stages, stageIssue: stageIssue,
       date: night.sleepDate, startMs: start, endMs: end,
       durationMinutes: Math.round((end - start) / 60000),
       score: score !== null && score >= 1 && score <= 100 ? round_(score, 1) : null,
       scores: sleepScoreComponents_(night.sleepScore || {})
     };
   }).filter(function (sleep) { return sleep !== null; });
+}
+
+var SLEEP_STATES_ = {
+  SLEEP_STATE_WAKE: 'awake', SLEEP_STATE_NON_REM1: 'light', SLEEP_STATE_NON_REM2: 'light',
+  SLEEP_STATE_NON_REM3: 'deep', SLEEP_STATE_REM: 'rem'
+};
+
+// Same rules as the Healine server's _sleep_stages (commit 9f562897).
+function sleepStages_(hypnogram, startMs, endMs) {
+  var raw = hypnogram.sleepStateChanges;
+  if (raw === null || raw === undefined) return [];
+  if (!Array.isArray(raw)) throw new Error('invalid_sleep_states');
+  var changes = [];
+  raw.forEach(function (change) {
+    var duration = change && change.offsetFromStart;
+    var offset = typeof duration === 'string' && duration.slice(-1) === 's' ? validNumber_(duration.slice(0, -1)) : null;
+    if (offset === null || offset < 0 || offset > 86400 ||
+        (changes.length && offset <= changes[changes.length - 1].offset)) throw new Error('invalid_sleep_offset');
+    changes.push({ offset: offset, stage: SLEEP_STATES_[change.newState] || 'unknown' });
+  });
+  if (!changes.length) return [];
+  if (changes[0].offset !== 0) changes.unshift({ offset: 0, stage: 'unknown' });
+  return changes.map(function (change, index) {
+    var next = changes[index + 1];
+    return { stage: change.stage, startMs: startMs + Math.round(change.offset * 1000),
+      endMs: next ? Math.min(startMs + Math.round(next.offset * 1000), endMs) : endMs };
+  // Polar can include a terminal transition just beyond sleepEnd.
+  }).filter(function (segment) { return segment.startMs < segment.endMs; });
 }
 
 function sleepScoreComponents_(score) {

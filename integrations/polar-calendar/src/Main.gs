@@ -219,7 +219,16 @@ function writeHealineRange_(range, data, baseline) {
         summary.diagnostics.length || summary.syncWarning || findHealineEvent_(events, 'healineDay', date)) {
       upsertHealineDay_(calendar, events, summary);
     }
-    if (summary.sleep) upsertHealineSleep_(calendar, events, summary.sleep);
+    if (summary.sleep) {
+      // One night's card must not stop the rest of the calendar update.
+      try {
+        upsertHealineSleep_(calendar, events, summary.sleep, { nightly: summary.nightly,
+          heartRateSamples: data.heartRateSamples, coveredFromMs: range.start.getTime() });
+      } catch (error) {
+        if (isCalendarRateLimit_(error.message)) throw error;
+        console.warn('수면 일정 갱신 보류: ' + date + ' ' + error.message);
+      }
+    }
     return summary;
   });
   if (latestHeartRateAt) props.setProperty(heartRateProperty, String(latestHeartRateAt));
@@ -437,6 +446,50 @@ function reconcileHistoricalDay_(cachedOnly, attemptedDates) {
     console.warn('과거 날짜 보충 보류: ' + date + ' [' + phase + '] ' + message);
     return { date: date, pending: true, phase: phase, calendarLimited: calendarLimited };
   }
+}
+
+// Run from the editor to rewrite existing sleep events only. Run again while remainingDates is above 0.
+function refreshHealineSleepEvents() {
+  var lock = LockService.getUserLock();
+  if (!lock.tryLock(10000)) return { busy: true };
+  try {
+    if (!isHealinePlatformConnected_()) throw new Error('먼저 기존 Healine 서버를 연결하세요.');
+    var props = PropertiesService.getUserProperties(), property = 'HEALINE_SLEEP_REFRESH_NEXT';
+    var today = formatIsoDate_(new Date()), calendar = getOrCreateHealineCalendar_();
+    var events = calendar.getEvents(new Date(localDayStartMs_(addIsoDays_(today, -90))),
+      new Date(localDayStartMs_(addIsoDays_(today, 1))));
+    var keys = events.map(function (event) { return event.getTag('healineSleep'); }).filter(Boolean);
+    var dates = Array.from(new Set(keys)).sort();
+    var next = props.getProperty(property);
+    var pending = dates.filter(function (date) { return !next || date >= next; });
+    var deadline = Date.now() + 240000, updated = [], excluded = [];
+    while (pending.length && Date.now() < deadline) {
+      var date = pending[0];
+      props.setProperty(property, date);
+      try {
+        var from = addIsoDays_(date, -1);
+        var data = readPlatformObservations_(from, addIsoDays_(date, 1));
+        var summary = buildDailySummary_(date, [], data);
+        if (!summary.sleep) excluded.push({ date: date, reason: '저장된 수면 기록 없음' });
+        else {
+          var result = upsertHealineSleep_(calendar, events, summary.sleep, { nightly: summary.nightly,
+            heartRateSamples: data.heartRateSamples, coveredFromMs: localDayStartMs_(from) });
+          if (result.issue) excluded.push({ date: date, reason: result.issue + (result.kept ? ' (기존 단계 기록 유지)' : '') });
+          else updated.push(date);
+        }
+      } catch (error) {
+        // Stop on a Calendar limit and resume from this date; other failures are reported per date.
+        if (isCalendarRateLimit_(error.message)) break;
+        excluded.push({ date: date, reason: String(error.message).slice(0, 200) });
+      }
+      pending.shift();
+    }
+    if (pending.length) props.setProperty(property, pending[0]);
+    else props.deleteProperty(property);
+    var report = { targetDates: dates.length, updated: updated, excluded: excluded, remainingDates: pending.length };
+    console.log(JSON.stringify(report));
+    return report;
+  } finally { lock.releaseLock(); }
 }
 
 // Operators can replay retained records while Polar authorization is unavailable.
