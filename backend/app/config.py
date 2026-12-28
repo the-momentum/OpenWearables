@@ -311,8 +311,6 @@ class Settings(BaseSettings):
     # License server of the Open Wearables Connect app. Contacted only after an administrator
     # registers the instance in Settings > Mobile app.
     license_server_url: str = "https://licenses.openwearables.io"
-    # Version of the Connect app free plan terms the administrator accepts when registering.
-    connect_app_terms_version: str = "2026-10"
     # Shows Settings > Mobile app in the developer portal: the Connect app registration, the
     # organisation and its legal documents. Off by default; the app's own endpoints answer either way.
     mobile_app_enabled: bool = False
