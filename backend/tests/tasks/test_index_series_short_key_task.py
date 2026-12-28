@@ -219,6 +219,28 @@ class TestIndexSeriesShortKey:
         assert len(logged_error.call_args.kwargs["data_source_ids"]) == 1
         assert task.index_series_short_key() == {"skipped": "paused_after_failure"}
 
+    @pytest.mark.usefixtures("logged_error")
+    def test_an_index_from_an_earlier_run_is_dropped_when_a_short_id_is_wrong(self, stored: Session) -> None:
+        task.index_series_short_key()
+        stored.execute(text("DELETE FROM data_migration WHERE name = :name"), {"name": task.MIGRATION})
+        change(stored, "source_short_id = 999")
+
+        assert task.index_series_short_key() == {"ready": False}
+        assert index_is_valid(stored) is None
+
+    def test_a_downgrade_waits_for_a_running_build(self, stored: Session, own_engine: Engine) -> None:
+        with Session(own_engine) as builder:
+            assert DataMigrationRepository().try_lock(builder, task.MIGRATION)
+            with (
+                Operations.context(MigrationContext.configure(connection=stored.connection())),
+                pytest.raises(RuntimeError, match="is being built"),
+            ):
+                migration.downgrade()
+            DataMigrationRepository().unlock(builder, task.MIGRATION)
+        assert stored.execute(
+            text("SELECT EXISTS (SELECT FROM data_migration WHERE name = :name)"), {"name": task.ENABLED}
+        ).scalar_one()
+
     def test_a_failed_build_is_removed_and_not_tried_again_right_away(
         self, stored: Session, mocker: MockerFixture
     ) -> None:

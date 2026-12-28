@@ -63,13 +63,15 @@ def _why_not_now(db: Session) -> str | None:
 
 def prepare(db: Session) -> bool:
     repo = SeriesShortKeyRepository()
-    # Checked before the build: with a wrong short id in it, the index would refuse another source's samples
+    # Checked before the build: with a wrong short id in it, the index would refuse another source's samples. An
+    # earlier run may have built it and stopped before it was ready.
     if misassigned := repo.misassigned_sources(db, _REPORTED_SOURCES):
         logger.error(
             "Series short key: samples carry short ids of another source",
             alert=True,
             data_source_ids=[str(source) for source in misassigned],
         )
+        repo.drop_index(db)
         _pause()
         return False
 

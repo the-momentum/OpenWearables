@@ -11,6 +11,7 @@ index.
 
 from typing import Sequence, Union
 
+import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
@@ -27,6 +28,12 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # The lock the task holds while it runs, so it can't create the index or its marker after this
+    lock = sa.text("SELECT pg_try_advisory_xact_lock(hashtextextended('data_migration:series_short_key', 0))")
+    if not op.get_bind().execute(lock).scalar():
+        raise RuntimeError(
+            "The index on the series short key is being built. Wait until it is done, then downgrade again."
+        )
     op.execute("SET LOCAL lock_timeout = '5s'")
     op.execute("DROP INDEX IF EXISTS uq_series_sample_short_key")
     op.execute("DELETE FROM data_migration WHERE name IN ('series_short_key', 'series_short_key:enabled')")
