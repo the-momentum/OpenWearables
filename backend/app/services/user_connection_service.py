@@ -214,11 +214,12 @@ class UserConnectionService(
             )
         except Exception as e:
             # A status that only says the grant is gone is logged as a warning, not reported to Sentry
-            error = (
-                provider_error_from_response(provider, e.response.status_code, e.response.text)
-                if isinstance(e, httpx.HTTPStatusError)
-                else e
-            )
+            if isinstance(e, httpx.HTTPStatusError):
+                error = provider_error_from_response(provider, e.response.status_code, e.response.text)
+                # the converted error is never raised, so keep the original stack for the log
+                error.__traceback__ = e.__traceback__
+            else:
+                error = e
             logger.error(
                 "Failed to deregister user from provider API",
                 exc_info=error,
