@@ -202,6 +202,16 @@ class TestRenewSubscriptions:
 
         assert results == [{"id": "sub_1", "status": "renewed", "response": None}]
 
+    def test_reports_requested_subscriptions_missing_from_the_listing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        client = _FakeClient([{"id": "sub_1"}])
+
+        results = asyncio.run(_service_with_client(monkeypatch, client).renew_subscriptions(["sub_2"]))
+
+        assert results == [
+            {"id": "sub_2", "status": "error", "error": "subscription missing from listing", "retryable": False}
+        ]
+        assert client.renewed == []
+
     def test_renews_only_the_requested_subscriptions(self, monkeypatch: pytest.MonkeyPatch) -> None:
         client = _FakeClient([{"id": "sub_1"}, {"id": "sub_2"}])
 

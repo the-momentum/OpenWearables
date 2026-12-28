@@ -381,9 +381,12 @@ class OuraWebhookService(BaseWebhookService):
 
             results: list[dict[str, Any]] = []
             items = subscriptions if isinstance(subscriptions, list) else []
+            missing_ids: list[str] = []
             if subscription_ids is not None:
                 wanted = set(subscription_ids)
                 items = [sub for sub in items if sub.get("id") in wanted]
+                found = {sub.get("id") for sub in items}
+                missing_ids = [sub_id for sub_id in subscription_ids if sub_id not in found]
 
             for sub in items:
                 sub_id = sub.get("id")
@@ -426,6 +429,16 @@ class OuraWebhookService(BaseWebhookService):
                             "retryable": _is_retryable(e),
                         }
                     )
+
+            for sub_id in missing_ids:
+                results.append(
+                    {
+                        "id": sub_id,
+                        "status": "error",
+                        "error": "subscription missing from listing",
+                        "retryable": False,
+                    }
+                )
 
         return results
 
