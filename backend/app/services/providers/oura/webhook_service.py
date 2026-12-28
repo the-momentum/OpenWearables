@@ -61,6 +61,16 @@ OURA_WEBHOOK_DATA_TYPES = [
 OURA_WEBHOOK_EVENT_TYPES = ["create", "update"]
 
 
+def _is_retryable(error: httpx.HTTPError) -> bool:
+    """Whether renewing the same subscription again can succeed.
+
+    A 404 or 401 will not fix itself; a 429, a 5xx, a timeout or a connection error can.
+    """
+    if isinstance(error, httpx.HTTPStatusError):
+        return error.response.status_code == 429 or error.response.status_code >= 500
+    return True
+
+
 class OuraWebhookService(BaseWebhookService):
     """App-level Oura webhook subscription management."""
 
@@ -356,8 +366,8 @@ class OuraWebhookService(BaseWebhookService):
         )
         return WebhookOperationResult(subscription_id=subscription_id, status=WebhookSubscriptionStatus.UPDATED)
 
-    async def renew_subscriptions(self) -> list[dict[str, Any]]:
-        """Renew all active Oura webhook subscriptions."""
+    async def renew_subscriptions(self, subscription_ids: list[str] | None = None) -> list[dict[str, Any]]:
+        """Renew all active Oura webhook subscriptions, or only `subscription_ids` when given."""
         headers = self._get_client_headers()
 
         async with httpx.AsyncClient() as client:
@@ -371,6 +381,9 @@ class OuraWebhookService(BaseWebhookService):
 
             results: list[dict[str, Any]] = []
             items = subscriptions if isinstance(subscriptions, list) else []
+            if subscription_ids is not None:
+                wanted = set(subscription_ids)
+                items = [sub for sub in items if sub.get("id") in wanted]
 
             for sub in items:
                 sub_id = sub.get("id")
@@ -400,7 +413,14 @@ class OuraWebhookService(BaseWebhookService):
                         error=str(e),
                         status_code=e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None,
                     )
-                    results.append({"id": sub_id, "status": "error", "error": str(e)})
+                    results.append(
+                        {
+                            "id": sub_id,
+                            "status": "error",
+                            "error": str(e),
+                            "retryable": _is_retryable(e),
+                        }
+                    )
 
         return results
 
