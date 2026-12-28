@@ -118,8 +118,8 @@ class TestStoreRawPayload:
         assert call_kwargs["Key"].endswith(".json")
         assert call_kwargs["ContentType"] == "application/json"
         assert call_kwargs["Metadata"]["provider"] == "garmin"
-        assert call_kwargs["Metadata"]["user_id"] == "user-456"
-        assert call_kwargs["Metadata"]["trace_id"] == "trace-xyz"
+        assert call_kwargs["Metadata"]["user-id"] == "user-456"
+        assert call_kwargs["Metadata"]["trace-id"] == "trace-xyz"
 
         body = call_kwargs["Body"].decode("utf-8")
         assert json.loads(body) == {"activity": "running"}
@@ -219,7 +219,7 @@ class TestPutPayloadToS3:
 
         call_kwargs = mock_client.put_object.call_args[1]
         assert call_kwargs["Body"] == "żółw".encode()
-        assert call_kwargs["Metadata"]["size_bytes"] == "7"
+        assert call_kwargs["Metadata"]["size-bytes"] == "7"
 
     def test_returns_none_without_a_client(self) -> None:
         assert raw_payload_storage.put_payload_to_s3(source="sdk", provider="apple", payload="{}") is None
@@ -229,6 +229,32 @@ class TestPutPayloadToS3:
         mock_client.put_object.side_effect = Exception("S3 error")
 
         assert raw_payload_storage.put_payload_to_s3(source="sdk", provider="apple", payload="{}") is None
+
+    def test_metadata_keys_are_header_safe(self) -> None:
+        """Proxies drop x-amz-meta-* headers with underscores, so metadata keys must not contain any."""
+        mock_client = _configure_s3()
+
+        raw_payload_storage.put_payload_to_s3(
+            source="sdk", provider="apple", payload='{"a":1}', user_id="user-1", trace_id="batch-1"
+        )
+
+        metadata = mock_client.put_object.call_args[1]["Metadata"]
+        assert all("_" not in key for key in metadata)
+        assert metadata["user-id"] == "user-1"
+        assert metadata["trace-id"] == "batch-1"
+
+
+class TestStoreFitFile:
+    def test_metadata_keys_are_header_safe(self) -> None:
+        mock_client = mock_s3_client()
+        with patch.object(raw_payload_storage, "_create_s3_client", autospec=True, return_value=mock_client):
+            raw_payload_storage.configure("disabled", 1024, s3_bucket="test-bucket", fit_files_enabled=True)
+
+        raw_payload_storage.store_fit_file(provider="garmin", fit_bytes=b"\x00", user_id="user-1", activity_id="act-9")
+
+        metadata = mock_client.put_object.call_args[1]["Metadata"]
+        assert all("_" not in key for key in metadata)
+        assert metadata["activity-id"] == "act-9"
 
 
 class TestGetPayloadFromS3:

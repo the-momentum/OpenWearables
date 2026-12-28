@@ -203,7 +203,7 @@ def put_payload_to_s3(
     """Upload a serialized payload to S3 and return its ``s3://bucket/key`` reference.
 
     Key format: {prefix}/{provider}/{source}/{YYYY-MM-DD}/{user_id}/{uuid}.json
-    Metadata includes user_id, trace_id, and size for easy filtering.
+    Metadata includes user-id, trace-id, and size-bytes for easy filtering.
 
     Returns None on failure - a caller that needs the reference has to handle that.
     """
@@ -218,16 +218,18 @@ def put_payload_to_s3(
     user_part = user_id if user_id else "_unknown"
     key = f"{_s3_prefix}/{provider}/{source}/{date_part}/{user_part}/{file_id}.json"
 
+    # S3 sends user metadata as x-amz-meta-* headers, and proxies such as Caddy drop
+    # header names containing underscores, which breaks the signed request.
     metadata: dict[str, str] = {
         "source": source,
         "provider": provider,
-        "size_bytes": str(len(body)),
+        "size-bytes": str(len(body)),
         "timestamp": now.isoformat(),
     }
     if user_id:
-        metadata["user_id"] = user_id
+        metadata["user-id"] = user_id
     if trace_id:
-        metadata["trace_id"] = trace_id
+        metadata["trace-id"] = trace_id
 
     try:
         _s3_client.put_object(
@@ -264,7 +266,8 @@ def store_fit_file(
 
     now = datetime.now(UTC)
     key = f"fit-files/{provider}/{now.strftime('%Y-%m-%d')}/{user_id}/{activity_id}.fit"
-    metadata = {"provider": provider, "user_id": user_id, "activity_id": str(activity_id)}
+    # Hyphenated for the same header reason as put_payload_to_s3.
+    metadata = {"provider": provider, "user-id": user_id, "activity-id": str(activity_id)}
 
     try:
         _s3_client.put_object(

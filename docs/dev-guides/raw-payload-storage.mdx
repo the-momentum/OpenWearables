@@ -112,10 +112,12 @@ Each object includes metadata for filtering and querying:
 |-----|-------------|
 | `source` | Origin type (`sdk`, `webhook`) |
 | `provider` | Provider name (`garmin`, `apple`, `samsung`, etc.) |
-| `size_bytes` | Payload size in bytes |
+| `size-bytes` | Payload size in bytes |
 | `timestamp` | ISO 8601 UTC timestamp |
-| `user_id` | User identifier (if available) |
-| `trace_id` | Request trace/batch ID (if available) |
+| `user-id` | User identifier (if available) |
+| `trace-id` | Request trace/batch ID (if available) |
+
+Keys are hyphenated because S3 sends metadata as `x-amz-meta-*` headers, and some proxies (Caddy by default) drop header names that contain underscores.
 
 #### Finding the payload behind a Sentry error
 
