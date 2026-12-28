@@ -397,11 +397,16 @@ class OuraWebhookService(BaseWebhookService):
                         timeout=30.0,
                     )
                     renew_response.raise_for_status()
+                    try:
+                        response_body = renew_response.json()
+                    except ValueError:
+                        # a 2xx already confirms the renewal; an unreadable body must not fail the run
+                        response_body = None
                     results.append(
                         {
                             "id": sub_id,
                             "status": "renewed",
-                            "response": renew_response.json(),
+                            "response": response_body,
                         }
                     )
                 except httpx.HTTPError as e:

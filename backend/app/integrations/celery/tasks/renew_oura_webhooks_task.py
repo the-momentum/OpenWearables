@@ -61,9 +61,10 @@ def renew_oura_webhooks(
         raise self.retry(exc=exc)
 
     renewed += sum(1 for r in results if r.get("status") == "renewed")
-    # a transient failure is counted only once it stops being retryable
-    errors += sum(1 for r in results if r.get("status") == "error" and not r.get("retryable"))
     retryable = [r["id"] for r in results if r.get("status") == "error" and r.get("retryable")]
+    # a transient failure stays out of errors only while another retry is available
+    will_retry = bool(retryable) and self.request.retries < self.max_retries
+    errors += sum(1 for r in results if r.get("status") == "error" and not (r.get("retryable") and will_retry))
     logger.info(
         "Oura webhook subscriptions renewed",
         action="renew_oura_webhooks_complete",
@@ -73,12 +74,13 @@ def renew_oura_webhooks(
     )
     if retryable:
         # a per-subscription failure never raised, so the task-level retry never saw it
-        logger.warning(
-            "Retrying Oura webhook renewal for the failed subscriptions",
-            action="renew_oura_webhooks_retry",
-            subscription_ids=retryable,
-            attempt=self.request.retries,
-            max_retries=self.max_retries,
-        )
+        if will_retry:
+            logger.warning(
+                "Retrying Oura webhook renewal for the failed subscriptions",
+                action="renew_oura_webhooks_retry",
+                subscription_ids=retryable,
+                attempt=self.request.retries,
+                max_retries=self.max_retries,
+            )
         raise self.retry(kwargs={"subscription_ids": retryable, "renewed": renewed, "errors": errors})
     return {"renewed": renewed, "errors": errors}

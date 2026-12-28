@@ -126,20 +126,29 @@ class TestRenewOuraWebhooks:
 
 
 class _FakeResponse:
-    def __init__(self, payload: object) -> None:
+    def __init__(self, payload: object, parse_error: bool = False) -> None:
         self._payload = payload
+        self._parse_error = parse_error
 
     def raise_for_status(self) -> None:
         return None
 
     def json(self) -> object:
+        if self._parse_error:
+            raise ValueError("response body is not JSON")
         return self._payload
 
 
 class _FakeClient:
-    def __init__(self, subscriptions: list[dict], failures: dict[str, Exception] | None = None) -> None:
+    def __init__(
+        self,
+        subscriptions: list[dict],
+        failures: dict[str, Exception] | None = None,
+        unparseable: set[str] | None = None,
+    ) -> None:
         self.subscriptions = subscriptions
         self.failures = failures or {}
+        self.unparseable = unparseable or set()
         self.renewed: list[str] = []
 
     async def __aenter__(self) -> "_FakeClient":
@@ -156,6 +165,8 @@ class _FakeClient:
         if sub_id in self.failures:
             raise self.failures[sub_id]
         self.renewed.append(sub_id)
+        if sub_id in self.unparseable:
+            return _FakeResponse(None, parse_error=True)
         return _FakeResponse({"ok": True})
 
 
@@ -183,6 +194,13 @@ class TestRenewSubscriptions:
             "sub_400": False,
             "sub_timeout": True,
         }
+
+    def test_keeps_a_renewal_when_the_response_body_cannot_be_parsed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        client = _FakeClient([{"id": "sub_1"}], unparseable={"sub_1"})
+
+        results = asyncio.run(_service_with_client(monkeypatch, client).renew_subscriptions())
+
+        assert results == [{"id": "sub_1", "status": "renewed", "response": None}]
 
     def test_renews_only_the_requested_subscriptions(self, monkeypatch: pytest.MonkeyPatch) -> None:
         client = _FakeClient([{"id": "sub_1"}, {"id": "sub_2"}])
