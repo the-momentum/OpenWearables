@@ -1,6 +1,6 @@
 """Oura Ring 247 Data implementation for sleep, readiness, heart rate, activity, and SpO2."""
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -1079,60 +1079,14 @@ class Oura247Data(Base247DataTemplate):
     ) -> list[dict[str, Any]]:
         """Fetch heart rate data from Oura API. Uses start_datetime/end_datetime (ISO 8601).
 
-        Oura limits the timerange to 30 days per request; chunk accordingly.
+        Oura limits the timerange to 30 days per request; the caller walks longer windows.
         """
-        results: list[dict[str, Any]] = []
-        for chunk in self.iter_heart_rate_chunks(db, user_id, start_time, end_time):
-            results.extend(chunk)
-        return results
+        params = {
+            "start_datetime": to_rfc3339(start_time),
+            "end_datetime": to_rfc3339(end_time),
+        }
+        return self._paginate(db, user_id, "/v2/usercollection/heartrate", params)
 
-    def iter_heart_rate_chunks(
-        self,
-        db: DbSession,
-        user_id: UUID,
-        start_time: datetime,
-        end_time: datetime,
-    ) -> Iterator[list[dict[str, Any]]]:
-        """Yield the window one 30-day request at a time, so the caller saves each chunk before the next."""
-        chunk_start = start_time.astimezone(timezone.utc)
-        end_utc = end_time.astimezone(timezone.utc)
-        while chunk_start < end_utc:
-            chunk_end = min(chunk_start + timedelta(days=_HEART_RATE_CHUNK_DAYS), end_utc)
-            params = {
-                "start_datetime": to_rfc3339(chunk_start),
-                "end_datetime": to_rfc3339(chunk_end),
-            }
-            yield self._paginate(db, user_id, "/v2/usercollection/heartrate", params)
-            chunk_start = chunk_end
-
-    def save_heart_rate_window(
-        self,
-        run: Sync247Run,
-        db: DbSession,
-        user_id: UUID,
-        start_time: datetime,
-        end_time: datetime,
-    ) -> None:
-        """Save the heart rate window one 30-day request at a time, each chunk on its own step.
-
-        Every chunk commits before the next request and adds to the same ``heart_rate`` outcome, so a
-        request that fails later keeps the counts of the chunks already saved instead of zeroing them.
-
-        The outcome is declared up front so a window that yields no chunk still reports as skipped
-        instead of dropping the data type from the summary.
-        """
-        run.expect("heart_rate")
-        try:
-            for chunk in self.iter_heart_rate_chunks(db, user_id, start_time, end_time):
-                with run.step("heart_rate", accumulate=True) as step:
-                    step.record(self.save_heart_rate_data(db, user_id, chunk))
-        except Exception as error:
-            # The request for a later chunk failed: record it on the same data type, where the earlier counts stay.
-            # A failed flush or commit leaves the session unusable, and the caller commits once more after this run,
-            # so reset it here or that commit fails on the transaction the session no longer holds.
-            if not db.is_active:
-                db.rollback()
-            run.fail("heart_rate", error)
 
     def save_heart_rate_data(
         self,
@@ -1384,9 +1338,19 @@ class Oura247Data(Base247DataTemplate):
             with run.step(data_type) as step:
                 step.record(fn())
 
-        # Heart rate is not one request: it walks the window a chunk at a time, so it records one step per
-        # chunk instead of a single step for the whole window.
-        self.save_heart_rate_window(run, db, user_id, start_time, end_time)
+        # Oura takes at most 30 days per request, and each chunk is saved before the next request goes out,
+        # so a long history is never held in memory at once.
+        run.expect("heart_rate")
+        window_start = start_time.astimezone(timezone.utc)
+        window_end = end_time.astimezone(timezone.utc)
+        while window_start < window_end:
+            chunk_end = min(window_start + timedelta(days=_HEART_RATE_CHUNK_DAYS), window_end)
+            with run.step("heart_rate", accumulate=True) as step:
+                raw = self.get_heart_rate_data(db, user_id, window_start, chunk_end)
+                step.record(self.save_heart_rate_data(db, user_id, raw))
+            if "heart_rate" in run.result.failures:
+                break  # a throttled request already waited out its retries
+            window_start = chunk_end
 
         run.log_summary()
         return run.result

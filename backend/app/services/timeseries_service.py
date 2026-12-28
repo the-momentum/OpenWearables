@@ -283,11 +283,14 @@ class TimeSeriesService(
 
         @sa_event.listens_for(db_session, "after_commit", once=True)
         def _start_webhook_thread(session: DbSession) -> None:  # noqa: ARG001
+            # The session keeps this closure after the once listener stops firing, so drop the samples here.
+            nonlocal samples_copy
+            batch, samples_copy = samples_copy, []
             if not svix_service.is_enabled():
                 return
             threading.Thread(
                 target=self._emit_timeseries_webhooks,
-                args=(samples_copy, sync),
+                args=(batch, sync),
                 daemon=True,
             ).start()
 
