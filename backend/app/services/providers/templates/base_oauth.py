@@ -273,11 +273,7 @@ class BaseOAuthTemplate(ABC):
         self.redis_client.delete(f"oauth_state:{state}")
 
     def _validate_state(self, state: str) -> tuple[OAuthState, str | None]:
-        """Validates and consumes the OAuth state from Redis.
-
-        The state is taken in one command: reading it and deleting it separately lets two callbacks that arrive
-        together both pass validation and both try to exchange the provider's single-use code.
-        """
+        """Validates and consumes the OAuth state from Redis in one command, so only one callback can use it."""
         redis_key = f"oauth_state:{state}"
         state_data = self.redis_client.getdel(redis_key)
 

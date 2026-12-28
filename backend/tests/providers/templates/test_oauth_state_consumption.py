@@ -14,7 +14,7 @@ from app.services.providers.templates.base_oauth import BaseOAuthTemplate
 from app.utils.exceptions import InvalidInputError
 
 
-class TestOAuth(BaseOAuthTemplate):
+class ConcreteOAuthTemplate(BaseOAuthTemplate):
     """Concrete template, as the state handling needs no provider data."""
 
     @property
@@ -28,12 +28,12 @@ class TestOAuth(BaseOAuthTemplate):
         return MagicMock(spec=ProviderCredentials)
 
 
-def _oauth(mocker: MockerFixture) -> tuple[TestOAuth, Any]:
+def _oauth(mocker: MockerFixture) -> tuple[ConcreteOAuthTemplate, Any]:
     """Build a template whose Redis client is a mock."""
     client = MagicMock(spec=redis.Redis)
     mocker.patch("app.services.providers.templates.base_oauth.get_redis_client", return_value=client)
     return (
-        TestOAuth(
+        ConcreteOAuthTemplate(
             user_repo=MagicMock(),
             connection_repo=MagicMock(),
             provider_name="test",
