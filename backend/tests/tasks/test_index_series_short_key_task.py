@@ -67,6 +67,7 @@ def stored(own_engine: Engine, mocker: MockerFixture) -> Generator[Session]:
         for _ in range(2):
             write(session, new_user(session))
         DataMigrationRepository().mark_completed(session, rewrite.MIGRATION)
+        enable(session, hours_ago=2)
         session.commit()
         yield session
         session.rollback()
@@ -85,6 +86,16 @@ def new_user(db: Session) -> UUID:
     user_id = uuid4()
     db.execute(text('INSERT INTO "user" (id, created_at) VALUES (:id, now())'), {"id": user_id})
     return user_id
+
+
+def enable(db: Session, hours_ago: int) -> None:
+    with Operations.context(MigrationContext.configure(connection=db.connection())):
+        migration.upgrade()
+    db.execute(
+        text("UPDATE data_migration SET created_at = now() - make_interval(hours => :hours) WHERE name = :name"),
+        {"hours": hours_ago, "name": task.ENABLED},
+    )
+    db.commit()
 
 
 def write(db: Session, user_id: UUID, value: int = 1) -> None:
@@ -144,6 +155,12 @@ class TestIndexSeriesShortKey:
         assert task.index_series_short_key() == {"skipped": "rewrite_in_progress"}
         assert index_is_valid(stored) is None
 
+    def test_it_leaves_an_hour_to_replace_the_earlier_workers(self, stored: Session) -> None:
+        enable(stored, hours_ago=0)
+
+        assert task.index_series_short_key() == {"skipped": "not_enabled_yet"}
+        assert index_is_valid(stored) is None
+
     def test_one_build_runs_at_a_time(self, stored: Session) -> None:
         assert DataMigrationRepository().try_lock(stored, task.MIGRATION)
         try:
@@ -174,23 +191,28 @@ class TestIndexSeriesShortKey:
         assert SeriesShortKeyRepository().misassigned_sources(stored, 10) == []
 
     @pytest.mark.parametrize("column", ["user_short_id", "source_short_id", "type_short_id"])
-    def test_a_sample_with_a_foreign_short_id_blocks_the_switch(
+    def test_a_sample_with_a_foreign_short_id_blocks_the_build(
         self, stored: Session, logged_error: MagicMock, column: str
     ) -> None:
         change(stored, f"{column} = 999")
 
         assert task.index_series_short_key() == {"ready": False}
         assert not is_done(stored)
+        assert index_is_valid(stored) is None
         assert logged_error.call_args.kwargs["alert"] is True
         assert len(logged_error.call_args.kwargs["data_source_ids"]) == 1
         assert task.index_series_short_key() == {"skipped": "paused_after_failure"}
 
-    def test_a_failed_build_is_removed_and_not_tried_again_right_away(self, stored: Session) -> None:
+    def test_a_failed_build_is_removed_and_not_tried_again_right_away(
+        self, stored: Session, mocker: MockerFixture
+    ) -> None:
         change(
             stored,
             "(user_short_id, source_short_id) = (SELECT user_short_id, source_short_id FROM series_sample"
             " ORDER BY data_source_id DESC LIMIT 1)",
         )
+
+        mocker.patch.object(SeriesShortKeyRepository, "misassigned_sources", return_value=[])
 
         with pytest.raises(IntegrityError):
             task.index_series_short_key()
@@ -208,6 +230,8 @@ class TestIndexSeriesShortKey:
 
         assert index_is_valid(stored) is None
         assert not is_done(stored)
+        assert task.index_series_short_key() == {"skipped": "not_enabled_yet"}
+        enable(stored, hours_ago=2)
         assert task.index_series_short_key() == {"ready": True}
 
 

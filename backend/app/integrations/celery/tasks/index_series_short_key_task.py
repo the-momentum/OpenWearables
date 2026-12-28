@@ -1,6 +1,7 @@
 import time
 from collections.abc import Generator
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 
 from celery import shared_task
 from sqlalchemy import NullPool, create_engine, text
@@ -12,6 +13,7 @@ from app.constants.celery_tasks import CeleryTask
 from app.database import SessionLocal
 from app.integrations.celery.tasks import rewrite_series_short_ids_task as rewrite
 from app.integrations.redis_client import get_redis_client
+from app.models import DataMigration
 from app.repositories.data_migration_repository import DataMigrationRepository
 from app.repositories.series_short_key_repository import SeriesShortKeyRepository
 from app.utils.structured_logging import get_logger
@@ -19,6 +21,10 @@ from app.utils.structured_logging import get_logger
 logger = get_logger(__name__)
 
 MIGRATION = "series_short_key"
+# Written by the migration and deleted by its downgrade, so a newer worker still running doesn't build the index again.
+ENABLED = f"{MIGRATION}:enabled"
+# Lets a rolling deploy replace the workers that don't retry a write meeting the second unique index.
+_DEPLOY_TIME = timedelta(hours=1)
 _PAUSED_KEY = f"{MIGRATION}:paused"
 # A build that failed, for example on a full disk, would fail again and load the database each time.
 _PAUSE_SECONDS = 24 * 3600
@@ -36,6 +42,9 @@ def index_series_short_key() -> dict:
             return {"skipped": "done"}
         if not migrations.is_completed(db, rewrite.MIGRATION):
             return {"skipped": "rewrite_in_progress"}
+        enabled = db.get(DataMigration, ENABLED)
+        if enabled is None or enabled.created_at > datetime.now(timezone.utc) - _DEPLOY_TIME:
+            return {"skipped": "not_enabled_yet"}
     if get_redis_client().exists(_PAUSED_KEY):
         return {"skipped": "paused_after_failure"}
     with autocommit_session() as db:
@@ -47,14 +56,24 @@ def index_series_short_key() -> dict:
 
 def prepare(db: Session) -> bool:
     repo = SeriesShortKeyRepository()
+    # Checked before the build: with a wrong short id in it, the index would refuse another source's samples
+    if misassigned := repo.misassigned_sources(db, _REPORTED_SOURCES):
+        logger.error(
+            "Series short key: samples carry short ids of another source",
+            alert=True,
+            data_source_ids=[str(source) for source in misassigned],
+        )
+        _pause()
+        return False
+
     began = time.monotonic()
     try:
         built = repo.build_index(db)
     except DBAPIError as exc:
         # With the connection gone the next run cleans up and builds again
         if not exc.connection_invalidated:
-            _pause()
             repo.drop_index(db)
+            _pause()
         raise
     if built:
         logger.info(
@@ -70,15 +89,6 @@ def prepare(db: Session) -> bool:
     if filled:
         logger.warning("Series short key: filled samples the rewrite had missed", rows=filled)
     if repo.has_empty(db):
-        return False
-
-    if misassigned := repo.misassigned_sources(db, _REPORTED_SOURCES):
-        logger.error(
-            "Series short key: samples carry short ids of another source",
-            alert=True,
-            data_source_ids=[str(source) for source in misassigned],
-        )
-        _pause()
         return False
 
     DataMigrationRepository().mark_completed(db, MIGRATION)

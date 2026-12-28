@@ -29,7 +29,8 @@ _FILL_EMPTY = text("""
         AND source.id = series_sample.data_source_id
 """)
 
-# The oldest and newest sample of every type of a source, read off the old unique index.
+# The oldest and newest sample of every type of a source, read off the old unique index. Empty short ids are filled
+# after the build.
 _MISASSIGNED = text("""
     SELECT DISTINCT source.id
     FROM data_source source
@@ -44,7 +45,7 @@ _MISASSIGNED = text("""
          WHERE data_source_id = source.id AND series_type_definition_id = type.id
          ORDER BY recorded_at DESC LIMIT 1)
     ) sample
-    WHERE (sample.user_short_id, sample.source_short_id, sample.type_short_id)
+    WHERE sample.user_short_id IS NOT NULL AND (sample.user_short_id, sample.source_short_id, sample.type_short_id)
         IS DISTINCT FROM (owner.short_id, source.short_id, type.id)
     LIMIT :limit
 """)
