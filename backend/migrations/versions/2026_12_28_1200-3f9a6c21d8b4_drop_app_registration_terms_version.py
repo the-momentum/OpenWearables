@@ -22,9 +22,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # "2026-10" is the only version any release ever stored.
-    op.add_column(
-        "app_registration",
-        sa.Column("terms_version", sa.String(length=50), nullable=False, server_default="2026-10"),
-    )
-    op.alter_column("app_registration", "terms_version", server_default=None)
+    # Nullable: the dropped values are gone, and a made-up version would pass for what was accepted.
+    op.add_column("app_registration", sa.Column("terms_version", sa.String(length=50), nullable=True))
