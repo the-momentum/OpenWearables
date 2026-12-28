@@ -628,7 +628,9 @@ def test_heart_rate_sync_saves_every_chunk(db: Session, mocker: MockerFixture) -
     assert outcome.status is SyncStatus.SUCCESS
 
 
-def test_heart_rate_sync_keeps_the_earlier_chunks_when_a_later_request_fails(db: Session, mocker: MockerFixture) -> None:
+def test_heart_rate_sync_keeps_the_earlier_chunks_when_a_later_request_fails(
+    db: Session, mocker: MockerFixture
+) -> None:
     from tests.factories import UserFactory
 
     data_247 = OuraStrategy().data_247
