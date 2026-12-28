@@ -117,7 +117,7 @@ Each object includes metadata for filtering and querying:
 | `user-id` | User identifier (if available) |
 | `trace-id` | Request trace/batch ID (if available) |
 
-Keys are hyphenated because S3 sends metadata as `x-amz-meta-*` headers, and some proxies (Caddy by default) drop header names that contain underscores.
+Keys are hyphenated because S3 sends metadata as `x-amz-meta-*` headers, and some proxies (Caddy by default) drop header names that contain underscores. Objects written before this change keep the old underscored keys (`size_bytes`, `user_id`, `trace_id`), so check both sets of names when querying payloads stored earlier.
 
 #### Finding the payload behind a Sentry error
 
