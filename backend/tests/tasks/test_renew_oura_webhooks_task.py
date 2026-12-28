@@ -86,7 +86,29 @@ class TestRenewOuraWebhooks:
         ):
             renew_oura_webhooks()
 
-        mock_retry.assert_called_once_with(kwargs={"subscription_ids": ["sub_2"]})
+        mock_retry.assert_called_once_with(kwargs={"subscription_ids": ["sub_2"], "renewed": 1, "errors": 0})
+
+    def test_retry_carries_counts_from_earlier_attempts(
+        self, mock_service: MagicMock, mock_provider: MagicMock
+    ) -> None:
+        mock_service.renew_subscriptions.return_value = [
+            {"id": "sub_1", "status": "renewed"},
+            {"id": "sub_2", "status": "error", "error": "429", "retryable": True},
+            {"id": "sub_3", "status": "error", "error": "400", "retryable": False},
+        ]
+
+        with (
+            patch.object(renew_oura_webhooks, "retry", autospec=True, side_effect=Retry()) as mock_retry,
+            pytest.raises(Retry),
+        ):
+            renew_oura_webhooks()
+
+        mock_retry.assert_called_once_with(kwargs={"subscription_ids": ["sub_2"], "renewed": 1, "errors": 1})
+
+        mock_service.renew_subscriptions.return_value = [{"id": "sub_2", "status": "renewed"}]
+        result = renew_oura_webhooks(subscription_ids=["sub_2"], renewed=1, errors=1)
+
+        assert result == {"renewed": 2, "errors": 1}
 
     def test_does_not_retry_a_subscription_oura_rejected(
         self, mock_service: MagicMock, mock_provider: MagicMock
