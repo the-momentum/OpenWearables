@@ -10,6 +10,7 @@ import httpx
 from celery import Task, shared_task
 
 from app.constants.celery_tasks import CeleryTask
+from app.services.providers.factory import ProviderFactory
 from app.services.providers.oura.webhook_service import oura_webhook_service
 from app.utils.structured_logging import get_logger
 
@@ -26,7 +27,7 @@ logger = get_logger(__name__)
 )
 def renew_oura_webhooks(self: Task) -> dict:
     """Renew all active Oura webhook subscriptions."""
-    if not oura_webhook_service.is_configured():
+    if not ProviderFactory().get_provider("oura").credentials_configured:
         logger.warning(
             "Skipping Oura webhook renewal: Oura credentials are not configured",
             action="renew_oura_webhooks_skipped",
@@ -47,8 +48,7 @@ def renew_oura_webhooks(self: Task) -> dict:
         return {"renewed": renewed, "errors": errors}
 
     except Exception as exc:
-        # Oura answers bad or rotated credentials with 401/403; retrying the same credentials cannot succeed,
-        # so instances with a stale Oura config would otherwise report four failures every month.
+        # Oura answers bad or rotated credentials with 401/403; retrying the same credentials cannot succeed.
         if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403):
             logger.warning(
                 "Skipping Oura webhook renewal: Oura rejected the configured credentials",
