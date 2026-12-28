@@ -16,6 +16,7 @@ from celery import shared_task
 
 from app.constants.celery_tasks import CeleryTask
 from app.database import SessionLocal
+from app.integrations.celery.tasks.garmin.backfill_shared import _release_shared_backfill_primary
 from app.integrations.celery.tasks.garmin.backfill_trigger import trigger_backfill_for_type
 from app.integrations.redis_client import get_redis_client
 from app.repositories.user_connection_repository import UserConnectionRepository
@@ -51,16 +52,12 @@ from app.services.providers.garmin.backfill_state import (
 )
 from app.services.providers.garmin.oauth import is_garmin_permission_scope
 from app.services.sync_coordination import (
-    clear_secondaries,
-    get_secondary_user_ids,
     register_secondary,
-    release_primary_for_user,
     store_primary_token,
     try_become_primary,
 )
 from app.services.sync_status_service import (
     emit_sync_completed,
-    emit_sync_failed,
     emit_sync_progress,
     emit_sync_started,
     last_backfill_requested_until,
@@ -68,64 +65,6 @@ from app.services.sync_status_service import (
 from app.utils.structured_logging import get_logger
 
 logger = get_logger(__name__)
-
-
-def _release_shared_backfill_primary(
-    user_id: str,
-    *,
-    overall_status: SyncStatus = SyncStatus.SUCCESS,
-    error: str | None = None,
-) -> None:
-    """Release the shared primary lock, notify secondaries, and clear state when backfill ends."""
-    raw = get_redis_client().get(_get_key(user_id, "shared_provider_user_id"))
-    if not raw:
-        return
-    provider_user_id = raw if isinstance(raw, str) else raw.decode()
-
-    # Emit the closing event to every secondary before clearing them.
-    # Wrapped in try/except so a notification failure never blocks lock release.
-    try:
-        secondary_ids = get_secondary_user_ids("garmin", provider_user_id, scope="backfill")
-        for secondary_id in secondary_ids:
-            secondary_trace_id = get_trace_id(str(secondary_id))
-            sec_run_id = (
-                f"garmin_backfill_{secondary_id}_{secondary_trace_id}"
-                if secondary_trace_id
-                else f"garmin_backfill_{secondary_id}"
-            )
-            if error is None:
-                emit_sync_completed(
-                    secondary_id,
-                    "garmin",
-                    SyncSource.LINKED_ACCOUNT,
-                    run_id=sec_run_id,
-                    scope=SyncScope.HISTORICAL,
-                    status=overall_status,
-                    message="Garmin backfill complete (data synced via linked profile)",
-                    primary_user_id=UUID(user_id),
-                )
-            else:
-                emit_sync_failed(
-                    secondary_id,
-                    "garmin",
-                    SyncSource.LINKED_ACCOUNT,
-                    run_id=sec_run_id,
-                    scope=SyncScope.HISTORICAL,
-                    error=error,
-                    message="Garmin backfill failed (via linked profile)",
-                    primary_user_id=UUID(user_id),
-                )
-    except Exception as exc:
-        logger.error(
-            "Failed to notify backfill secondaries; proceeding with lock release",
-            provider="garmin",
-            user_id=user_id,
-            error=str(exc),
-        )
-
-    release_primary_for_user("garmin", provider_user_id, UUID(user_id), scope="backfill")
-    clear_secondaries("garmin", provider_user_id, scope="backfill")
-    get_redis_client().delete(_get_key(user_id, "shared_provider_user_id"))
 
 
 @shared_task(name=CeleryTask.GARMIN_START_FULL_BACKFILL)

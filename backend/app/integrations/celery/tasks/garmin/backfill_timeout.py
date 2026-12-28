@@ -11,6 +11,7 @@ from celery import current_app as celery_app
 from celery import shared_task
 
 from app.constants.celery_tasks import CeleryTask
+from app.integrations.celery.tasks.garmin.backfill_shared import _release_shared_backfill_primary
 from app.integrations.redis_client import get_redis_client
 from app.services.providers.garmin.backfill_config import (
     DELAY_BETWEEN_TYPES,
@@ -70,8 +71,6 @@ def _classify_chain_stop_error(status_code: int | None, error_text: str) -> tupl
 
 def _finalize_chain_stop(user_id: str, current_window: int, error_msg: str) -> None:
     """Mark all pending types as failed and finalize the backfill."""
-    from app.integrations.celery.tasks.garmin.backfill_task import _release_shared_backfill_primary
-
     pending = get_pending_types(user_id)
     for pending_type in pending:
         mark_type_failed(user_id, pending_type, error_msg)
