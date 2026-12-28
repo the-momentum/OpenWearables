@@ -8,7 +8,6 @@ from app.schemas.model_crud.credentials import (
     ProviderEndpoints,
 )
 from app.services.providers.templates.base_oauth import BaseOAuthTemplate
-from app.utils.exceptions import provider_error_from_response
 
 
 class PolarOAuth(BaseOAuthTemplate):
@@ -67,9 +66,5 @@ class PolarOAuth(BaseOAuthTemplate):
         headers = {
             "Authorization": f"Bearer {access_token}",
         }
-        try:
-            response = httpx.delete(deregister_url, headers=headers, timeout=10.0)
-            response.raise_for_status()
-        except httpx.HTTPStatusError as e:
-            # 401/403/404 means the provider already revoked the token; the deletion still succeeds.
-            raise provider_error_from_response(self.provider_name, e.response.status_code, e.response.text) from None
+        response = httpx.delete(deregister_url, headers=headers, timeout=10.0)
+        response.raise_for_status()

@@ -16,7 +16,6 @@ from sqlalchemy.orm import Session
 
 from app.schemas.model_crud.credentials import OAuthTokenResponse
 from app.services.providers.polar.oauth import PolarOAuth
-from app.utils.exceptions import ProviderAuthRejectedError, ProviderError
 from tests.factories import UserFactory
 
 USERS_URL = "https://www.polaraccesslink.com/v3/users"
@@ -352,30 +351,13 @@ class TestPolarUserDeregistration:
         assert request.headers["Authorization"] == "Bearer test_access_token"
         assert request.extensions["timeout"]["read"] == 10.0
 
-    def test_deregister_user_revoked_token_is_a_provider_error(self, respx_mock: respx.MockRouter) -> None:
-        """Report a revoked token as a ProviderError, not an HTTPStatusError (regression for #2234).
-
-        A 401/403 from the provider means the token was already revoked.
-        """
+    def test_deregister_user_raises_on_http_error(self, respx_mock: respx.MockRouter) -> None:
+        """Test that deregister_user raises on HTTP error (caller handles it)."""
         oauth = self._make_oauth()
         respx_mock.delete(DEREGISTER_URL).respond(401)
 
-        with pytest.raises(ProviderError) as exc_info:
+        with pytest.raises(httpx.HTTPStatusError):
             oauth.deregister_user("expired_token", provider_user_id="12345")
-
-        assert not isinstance(exc_info.value, httpx.HTTPStatusError)
-        assert isinstance(exc_info.value, ProviderAuthRejectedError)
-        assert exc_info.value.upstream_status == 401
-
-    def test_deregister_user_server_error_is_still_reported(self, respx_mock: respx.MockRouter) -> None:
-        """A 5xx from the provider is a real failure and must still raise."""
-        oauth = self._make_oauth()
-        respx_mock.delete(DEREGISTER_URL).respond(503)
-
-        with pytest.raises(ProviderError) as exc_info:
-            oauth.deregister_user("token", provider_user_id="12345")
-
-        assert exc_info.value.upstream_status == 503
 
     def test_deregister_user_raises_without_provider_user_id(self) -> None:
         """Test that deregister_user requires provider_user_id."""

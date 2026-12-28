@@ -1,6 +1,8 @@
 from datetime import datetime
 from uuid import UUID
 
+import httpx
+
 from app.database import DbSession
 from app.models import UserConnection
 from app.repositories.data_source_repository import DataSourceRepository
@@ -13,7 +15,7 @@ from app.services.outgoing_webhooks.events import on_connection_created, on_conn
 from app.services.providers.api_client import get_valid_token
 from app.services.providers.templates.base_oauth import BaseOAuthTemplate
 from app.services.services import AppService
-from app.utils.exceptions import ResourceNotFoundError
+from app.utils.exceptions import ResourceNotFoundError, provider_error_from_response
 from app.utils.structured_logging import get_logger
 
 logger = get_logger(__name__)
@@ -211,9 +213,15 @@ class UserConnectionService(
                 user_id=str(user_id),
             )
         except Exception as e:
+            # A status that only says the grant is gone is logged as a warning, not reported to Sentry
+            error = (
+                provider_error_from_response(provider, e.response.status_code, e.response.text)
+                if isinstance(e, httpx.HTTPStatusError)
+                else e
+            )
             logger.error(
                 "Failed to deregister user from provider API",
-                exc_info=e,
+                exc_info=error,
                 provider=provider,
                 task="deregister_user",
                 user_id=str(user_id),

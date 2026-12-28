@@ -8,10 +8,12 @@ Tests cover:
 - Managing connection status
 """
 
+import logging
 from datetime import datetime, timedelta, timezone
 from unittest.mock import create_autospec, patch
 from uuid import UUID, uuid4
 
+import httpx
 from pytest_mock import MockerFixture
 from sqlalchemy.orm import Session
 
@@ -585,6 +587,31 @@ class TestUserConnectionServiceDeregisterFromProvider:
         oauth.deregister_user.assert_not_called()
         db.refresh(connection)
         assert connection.status == ConnectionStatus.ACTIVE
+
+    def test_gone_grant_is_logged_as_a_warning_and_an_outage_as_an_error(
+        self, db: Session, mocker: MockerFixture
+    ) -> None:
+        """A status that only says the grant is gone is a warning, a provider outage stays an error (#2234)."""
+        user = UserFactory()
+        UserConnectionFactory(
+            user=user,
+            provider="garmin",
+            access_token="valid",
+            token_expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        )
+        oauth = create_autospec(BaseOAuthTemplate, instance=True)
+        service_logger = logging.getLogger("app.services.user_connection_service")
+        log = mocker.patch.object(service_logger, "log", autospec=True, wraps=service_logger.log)
+
+        for status_code, level in ((401, logging.WARNING), (503, logging.ERROR)):
+            request = httpx.Request("DELETE", "https://apis.garmin.com/wellness-api/rest/user/registration")
+            oauth.deregister_user.side_effect = httpx.HTTPStatusError(
+                "deregister failed", request=request, response=httpx.Response(status_code, request=request)
+            )
+
+            user_connection_service.deregister_from_provider(db, user.id, "garmin", oauth)
+
+            assert log.call_args.args[0] == level
 
 
 class TestReconnectGapStart:

@@ -11,7 +11,6 @@ from app.schemas.model_crud.credentials import (
     ProviderEndpoints,
 )
 from app.services.providers.templates.base_oauth import BaseOAuthTemplate
-from app.utils.exceptions import provider_error_from_response
 from app.utils.structured_logging import get_logger
 
 logger = get_logger(__name__)
@@ -77,13 +76,9 @@ class WhoopOAuth(BaseOAuthTemplate):
     def deregister_user(self, access_token: str, provider_user_id: str | None = None) -> None:
         """Revoke WHOOP OAuth access for this user."""
 
-        try:
-            response = httpx.delete(
-                f"{self.api_base_url}/v2/user/access",
-                headers={"Authorization": f"Bearer {access_token}"},
-                timeout=30.0,
-            )
-            response.raise_for_status()
-        except httpx.HTTPStatusError as e:
-            # 401/403/404 means the provider already revoked the token; the deletion still succeeds.
-            raise provider_error_from_response(self.provider_name, e.response.status_code, e.response.text) from None
+        response = httpx.delete(
+            f"{self.api_base_url}/v2/user/access",
+            headers={"Authorization": f"Bearer {access_token}"},
+            timeout=30.0,
+        )
+        response.raise_for_status()
