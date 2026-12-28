@@ -412,7 +412,10 @@ class TestGarminOAuth:
     def test_deregister_user_state_error_is_a_provider_error(
         self, respx_mock: respx.MockRouter, garmin_oauth: GarminOAuth, status_code: int
     ) -> None:
-        """401/403 means the provider already revoked the token; report a ProviderError, not an HTTPStatusError (#2234)."""
+        """Report a revoked token as a ProviderError, not an HTTPStatusError (#2234).
+
+        401/403 means the provider already revoked the token.
+        """
         respx_mock.delete(REGISTRATION_URL).respond(status_code)
 
         with pytest.raises(ProviderError) as exc_info:

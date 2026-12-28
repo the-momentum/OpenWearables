@@ -353,7 +353,10 @@ class TestPolarUserDeregistration:
         assert request.extensions["timeout"]["read"] == 10.0
 
     def test_deregister_user_revoked_token_is_a_provider_error(self, respx_mock: respx.MockRouter) -> None:
-        """A 401/403 from the provider means the token was already revoked; report a ProviderError, not an HTTPStatusError (regression for #2234)."""
+        """Report a revoked token as a ProviderError, not an HTTPStatusError (regression for #2234).
+
+        A 401/403 from the provider means the token was already revoked.
+        """
         oauth = self._make_oauth()
         respx_mock.delete(DEREGISTER_URL).respond(401)
 
