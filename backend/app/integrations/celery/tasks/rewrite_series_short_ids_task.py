@@ -69,6 +69,8 @@ class RewriteState:
                 "key": _dump_key(self.key) if self.key else None,
                 "rows": self.rows,
                 "parked": [[str(place.source), _dump_key(place.key)] for place in self.parked],
+                # Read by a worker still on the first version, which then starts over for the parked sources
+                "failed": len(self.parked),
                 "batch_rows": self.batch_rows,
                 "attempts": self.attempts,
             }

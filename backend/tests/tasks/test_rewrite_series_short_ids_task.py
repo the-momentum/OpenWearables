@@ -297,6 +297,19 @@ class TestState:
 
         assert task.RewriteState.loads(state.dumps()) == state
 
+    def test_a_worker_of_the_first_version_can_read_the_state(self) -> None:
+        state = task.RewriteState(UUID(int=3), None, 5, (task.Place(UUID(int=2), BEFORE_FIRST),))
+
+        raw = json.loads(state.dumps())
+
+        assert [raw[name] for name in ("source", "key", "rows", "failed", "attempts")] == [
+            str(UUID(int=3)),
+            None,
+            5,
+            1,
+            0,
+        ]
+
     @pytest.mark.parametrize("failed", [0, 1])
     def test_a_state_of_the_first_version_goes_on_unless_it_skipped_a_source(self, failed: int) -> None:
         raw = {
