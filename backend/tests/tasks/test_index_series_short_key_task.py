@@ -169,6 +169,22 @@ class TestIndexSeriesShortKey:
             DataMigrationRepository().unlock(stored, task.MIGRATION)
             stored.commit()
 
+    def test_a_downgrade_between_the_check_and_the_lock_stops_the_build(
+        self, stored: Session, mocker: MockerFixture
+    ) -> None:
+        try_lock = DataMigrationRepository.try_lock
+
+        def downgrade_then_lock(repo: DataMigrationRepository, db: Session, name: str) -> bool:
+            with Operations.context(MigrationContext.configure(connection=stored.connection())):
+                migration.downgrade()
+            stored.commit()
+            return try_lock(repo, db, name)
+
+        mocker.patch.object(DataMigrationRepository, "try_lock", downgrade_then_lock)
+
+        assert task.index_series_short_key() == {"skipped": "not_enabled_yet"}
+        assert index_is_valid(stored) is None
+
     def test_an_index_left_by_an_interrupted_build_is_replaced(self, stored: Session) -> None:
         stored.execute(text(f"CREATE INDEX {SHORT_KEY_INDEX} ON series_sample (user_short_id)"))
         stored.execute(

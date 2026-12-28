@@ -36,22 +36,29 @@ _REPORTED_SOURCES = 20
 def index_series_short_key() -> dict:
     """Once every sample has its short ids, build the unique index on them and record that it can be used. No time
     limit: the build takes as long as the table needs, and PostgreSQL finishes it even if this worker stops."""
-    migrations = DataMigrationRepository()
     with SessionLocal() as db:
-        if migrations.is_completed(db, MIGRATION):
-            return {"skipped": "done"}
-        if not migrations.is_completed(db, rewrite.MIGRATION):
-            return {"skipped": "rewrite_in_progress"}
-        enabled = db.get(DataMigration, ENABLED)
-        if enabled is None or enabled.created_at > datetime.now(timezone.utc) - _DEPLOY_TIME:
-            return {"skipped": "not_enabled_yet"}
-    if get_redis_client().exists(_PAUSED_KEY):
-        return {"skipped": "paused_after_failure"}
+        if skipped := _why_not_now(db):
+            return {"skipped": skipped}
     with autocommit_session() as db:
         # Held by the connection that builds, so it also covers a build that outlived its worker
-        if not migrations.try_lock(db, MIGRATION):
+        if not DataMigrationRepository().try_lock(db, MIGRATION):
             return {"skipped": "previous_run_in_progress"}
+        # Again under the lock: another run or a downgrade may have finished meanwhile
+        if skipped := _why_not_now(db):
+            return {"skipped": skipped}
         return {"ready": prepare(db)}
+
+
+def _why_not_now(db: Session) -> str | None:
+    migrations = DataMigrationRepository()
+    if migrations.is_completed(db, MIGRATION):
+        return "done"
+    if not migrations.is_completed(db, rewrite.MIGRATION):
+        return "rewrite_in_progress"
+    enabled = db.get(DataMigration, ENABLED)
+    if enabled is None or enabled.created_at > datetime.now(timezone.utc) - _DEPLOY_TIME:
+        return "not_enabled_yet"
+    return "paused_after_failure" if get_redis_client().exists(_PAUSED_KEY) else None
 
 
 def prepare(db: Session) -> bool:

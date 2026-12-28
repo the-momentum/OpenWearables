@@ -22,7 +22,8 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     op.execute("DELETE FROM data_migration WHERE name IN ('series_short_key', 'series_short_key:enabled')")
-    op.execute("INSERT INTO data_migration (name, created_at) VALUES ('series_short_key:enabled', now())")
+    # Not now(), which is when the first of the pending revisions began
+    op.execute("INSERT INTO data_migration (name, created_at) VALUES ('series_short_key:enabled', clock_timestamp())")
 
 
 def downgrade() -> None:
