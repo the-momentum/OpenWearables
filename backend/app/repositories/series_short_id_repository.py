@@ -16,7 +16,7 @@ class SampleKey(NamedTuple):
 
 BEFORE_FIRST = SampleKey(-1, datetime.min.replace(tzinfo=timezone.utc))
 
-_SOURCES = text("SELECT id FROM data_source WHERE id > :after ORDER BY id LIMIT :limit")
+_NEXT_SOURCE = text("SELECT id FROM data_source WHERE id > :after ORDER BY id LIMIT 1")
 
 _AFTER = "data_source_id = :source AND (series_type_definition_id, recorded_at) > (:type_id, :recorded_at)"
 
@@ -46,8 +46,8 @@ _FILL_REST = text(_FILL.format(where=_AFTER))
 
 
 class SeriesShortIdRepository:
-    def sources(self, db: DbSession, after: UUID, limit: int) -> list[UUID]:
-        return list(db.execute(_SOURCES, {"after": after, "limit": limit}).scalars())
+    def next_source(self, db: DbSession, after: UUID) -> UUID | None:
+        return db.execute(_NEXT_SOURCE, {"after": after}).scalar_one_or_none()
 
     def fill_batch(self, db: DbSession, source: UUID, after: SampleKey, limit: int) -> tuple[SampleKey | None, int]:
         """Fill the short ids of the source's next ``limit`` samples after ``after``. Returns the batch's last key,
