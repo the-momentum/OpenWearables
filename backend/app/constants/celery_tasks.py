@@ -13,6 +13,7 @@ class CeleryTask(StrEnum):
     CLASSIFY_SLEEP_NAPS = f"{_PREFIX}.classify_sleep_naps_task.classify_sleep_naps"
     REPAIR_CONDENSED_SERIES = f"{_PREFIX}.repair_condensed_series_task.repair_condensed_series"
     REWRITE_SERIES_SHORT_IDS = f"{_PREFIX}.rewrite_series_short_ids_task.rewrite_series_short_ids"
+    INDEX_SERIES_SHORT_KEY = f"{_PREFIX}.index_series_short_key_task.index_series_short_key"
     BACKFILL_DATA_TYPE_COVERAGE = f"{_PREFIX}.backfill_data_type_coverage_task.backfill_data_type_coverage"
     CLOSE_STALE_SYNC_RUNS = f"{_PREFIX}.close_stale_sync_runs_task.close_stale_sync_runs"
     DELETE_USER_WEBHOOK_PAYLOADS = f"{_PREFIX}.delete_user_webhook_payloads_task.delete_user_webhook_payloads"
