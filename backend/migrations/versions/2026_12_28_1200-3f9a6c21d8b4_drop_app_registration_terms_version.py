@@ -1,7 +1,7 @@
 """drop app_registration terms_version
 
 Revision ID: 3f9a6c21d8b4
-Revises: bc7919069555
+Revises: d3a81f5c7e24
 
 """
 
@@ -12,7 +12,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "3f9a6c21d8b4"
-down_revision: Union[str, None] = "bc7919069555"
+down_revision: Union[str, None] = "d3a81f5c7e24"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
