@@ -6,7 +6,8 @@ from typing import cast as typing_cast
 from uuid import UUID
 
 from psycopg import Connection as PGConnection
-from psycopg.errors import UniqueViolation
+from psycopg import Cursor
+from psycopg.errors import DeadlockDetected, UniqueViolation
 from sqlalchemy import (
     Column,
     ColumnElement,
@@ -48,6 +49,7 @@ from app.models import (
     ProviderPriority,
     SeriesAggregate,
     SeriesSample,
+    User,
 )
 from app.models.series_type_definition import SeriesTypeDefinition
 from app.repositories.aggregate_repository import AggregateRepository
@@ -94,6 +96,8 @@ from app.utils.pagination import decode_bucket_cursor, decode_sample_cursor
 from app.utils.structured_logging import get_logger
 
 logger = get_logger(__name__)
+
+_MERGE_ATTEMPTS = 4
 
 
 class TypeCounts(NamedTuple):
@@ -411,6 +415,9 @@ class DataPointSeriesRepository(
         creation_data["data_source_id"] = data_source.id
         creation_data["series_type_definition_id"] = get_series_type_id(creator.series_type)
         creation_data["value"] = round(creator.value, SERIES_VALUE_SCALE)
+        creation_data["user_short_id"] = db_session.scalar(select(User.short_id).where(User.id == data_source.user_id))
+        creation_data["source_short_id"] = data_source.short_id
+        creation_data["type_short_id"] = creation_data["series_type_definition_id"]
 
         creation = self.model(**creation_data)
         if creator.period is not None or creator.session is not None:
@@ -652,6 +659,9 @@ class DataPointSeriesRepository(
     # Single source of truth for the COPY/INSERT column list, derived from _StagingRow's
     # own field names above so the SQL text and the row shape can't drift apart.
     _COPY_COLUMNS_SQL = typing_cast(LiteralString, ", ".join(_StagingRow._fields))  # ty:ignore[redundant-cast]
+    _STAGED_COLUMNS_SQL = typing_cast(  # ty:ignore[redundant-cast]
+        LiteralString, ", ".join(f"staged.{name}" for name in _StagingRow._fields)
+    )
 
     def _staging_rows(
         self, creators: list[TimeSeriesSampleCreate], source_map: dict[DataSourceIdentity, UUID]
@@ -718,17 +728,26 @@ class DataPointSeriesRepository(
                 for row in rows:
                     copy.write_row(row)
 
-            cursor.execute(
-                f"""
+            merge: LiteralString = f"""
                     WITH merged AS (
-                        INSERT INTO series_sample ({self._COPY_COLUMNS_SQL})
-                        SELECT {self._COPY_COLUMNS_SQL} FROM series_sample_staging
-                        ORDER BY data_source_id, series_type_definition_id, recorded_at
+                        INSERT INTO series_sample (
+                            {self._COPY_COLUMNS_SQL}, user_short_id, source_short_id, type_short_id
+                        )
+                        SELECT {self._STAGED_COLUMNS_SQL}, owner.short_id, source.short_id,
+                               staged.series_type_definition_id
+                        FROM series_sample_staging staged
+                        -- Outer joins: a source deleted meanwhile must still fail the foreign key, not drop rows
+                        LEFT JOIN data_source source ON source.id = staged.data_source_id
+                        LEFT JOIN "user" owner ON owner.id = source.user_id
+                        ORDER BY staged.data_source_id, staged.series_type_definition_id, staged.recorded_at
                         ON CONFLICT (data_source_id, series_type_definition_id, recorded_at)
                         DO UPDATE SET
                             value = excluded.value,
                             zone_offset = excluded.zone_offset,
-                            window_seconds = excluded.window_seconds
+                            window_seconds = excluded.window_seconds,
+                            user_short_id = excluded.user_short_id,
+                            source_short_id = excluded.source_short_id,
+                            type_short_id = excluded.type_short_id
                         WHERE series_sample.value IS DISTINCT FROM excluded.value
                            OR series_sample.zone_offset IS DISTINCT FROM excluded.zone_offset
                            OR series_sample.window_seconds IS DISTINCT FROM excluded.window_seconds
@@ -738,7 +757,7 @@ class DataPointSeriesRepository(
                     FROM merged
                     GROUP BY series_type_definition_id
                 """
-            )
+            self._merge_staged(raw_conn, cursor, merge)
             inserted_by_type_id = dict(cursor.fetchall())
 
         # Staged per type across its sources; updated is staged minus inserted, matching the
@@ -758,6 +777,19 @@ class DataPointSeriesRepository(
 
         inserted = sum(inserted_by_type_id.values())
         return WriteCounts(inserted, len(rows) - inserted, by_type)
+
+    @staticmethod
+    def _merge_staged(connection: PGConnection, cursor: Cursor, merge: LiteralString) -> None:
+        """ON CONFLICT settles a sample written by two transactions at once on one unique index only. While the table
+        has two, the other one fails the later writer; tried again, it finds the committed row and updates it."""
+        for attempt in range(1, _MERGE_ATTEMPTS + 1):
+            try:
+                with connection.transaction():
+                    cursor.execute(merge)
+                return
+            except (UniqueViolation, DeadlockDetected):
+                if attempt == _MERGE_ATTEMPTS:
+                    raise
 
     def try_commit(self, db_session: DbSession, creation: SeriesSample) -> SeriesSample:
         try:
