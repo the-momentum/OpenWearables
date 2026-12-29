@@ -29,7 +29,7 @@ depends_on: Union[str, Sequence[str], None] = None
 # A user's and a source's samples went with them by foreign key before
 DELETE_SAMPLES_SQL = (
     """
-    CREATE FUNCTION delete_user_samples() RETURNS trigger LANGUAGE plpgsql AS $$
+    CREATE OR REPLACE FUNCTION delete_user_samples() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN
         PERFORM FROM data_source WHERE user_id = OLD.id ORDER BY id FOR UPDATE;
         DELETE FROM series_sample WHERE user_short_id = OLD.short_id;
@@ -37,7 +37,7 @@ DELETE_SAMPLES_SQL = (
     END $$
     """,
     """
-    CREATE FUNCTION delete_data_source_samples() RETURNS trigger LANGUAGE plpgsql AS $$
+    CREATE OR REPLACE FUNCTION delete_data_source_samples() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN
         DELETE FROM series_sample
         WHERE user_short_id = (SELECT short_id FROM "user" WHERE id = OLD.user_id) AND source_short_id = OLD.short_id;
@@ -140,12 +140,13 @@ def upgrade() -> None:
     op.drop_column("series_sample", "series_type_definition_id")
     for column in ("user_short_id", "source_short_id", "type_short_id"):
         op.alter_column("series_sample", column, nullable=False)
+    # An interrupted build of the background task leaves an invalid one
+    op.execute("DROP INDEX IF EXISTS uq_series_sample_short_key")
     op.create_index(
         "uq_series_sample_short_key",
         "series_sample",
         ["user_short_id", "source_short_id", "type_short_id", "recorded_at"],
         unique=True,
-        if_not_exists=True,
     )
     for statement in DELETE_SAMPLES_SQL:
         op.execute(statement)

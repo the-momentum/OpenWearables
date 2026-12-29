@@ -39,7 +39,7 @@ class SeriesTable(Enum):
 
 
 def turn_back(db: Session | Connection, table: SeriesTable) -> None:
-    """Take the table back to an earlier state than the one it is in."""
+    """Take the table from its final state, or between the two others, to an earlier one."""
     if table is SeriesTable.SHORT:
         return
     if not db.execute(text("SELECT to_regproc('fill_old_columns') IS NOT NULL")).scalar_one():
@@ -48,6 +48,17 @@ def turn_back(db: Session | Connection, table: SeriesTable) -> None:
     if table is SeriesTable.LONG:
         db.execute(text("DELETE FROM data_migration WHERE name = :name"), {"name": SHORT_KEY_READY})
         db.execute(text(f"DROP INDEX IF EXISTS {SHORT_KEY_INDEX}"))
+    else:
+        db.execute(
+            text(
+                f"CREATE UNIQUE INDEX IF NOT EXISTS {SHORT_KEY_INDEX}"
+                " ON series_sample (user_short_id, source_short_id, type_short_id, recorded_at)"
+            )
+        )
+        db.execute(
+            text("INSERT INTO data_migration (name, created_at) VALUES (:name, now()) ON CONFLICT (name) DO NOTHING"),
+            {"name": SHORT_KEY_READY},
+        )
     db.commit()
 
 

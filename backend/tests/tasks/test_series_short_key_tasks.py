@@ -373,7 +373,8 @@ class TestDropSeriesLongKey:
 
     def test_samples_are_written_updated_and_deleted_without_the_old_columns(self, ready: Session) -> None:
         kept = set(source_ids(ready))
-        drop.drop_series_long_key()
+        ready.commit()
+        assert drop.drop_series_long_key() == {"dropped": True}
         user_id = new_user(ready)
 
         write(ready, user_id)

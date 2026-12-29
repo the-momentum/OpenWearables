@@ -305,8 +305,12 @@ def _rowcount(db: Session, query: TextClause, params: dict) -> int:
     return db.execute(query, params).rowcount  # ty: ignore[missing-attribute]
 
 
-def _move_in_batches(db: Session, statements: _BatchStatements, src: UUID, tgt: UUID) -> None:
+def _move_in_batches(
+    db: Session, batches: _BatchStatements | dict[SeriesKey, _BatchStatements], src: UUID, tgt: UUID
+) -> None:
     while True:
+        # Again for each batch: the old columns of samples can go once the previous one is committed
+        statements = batches[stored_key(db)] if isinstance(batches, dict) else batches
         bound = db.execute(statements.nth_key, {"src": src, "offset": _BATCH_SIZE - 1}).mappings().first()
         last = bound is None
         if last:
@@ -369,8 +373,8 @@ def merge_duplicate_data_sources(db: Session, *, dry_run: bool) -> dict[str, int
             try:
                 if target is not None:
                     moved_days = [row.day for row in db.execute(_SAMPLE_DAYS[stored_key(db)], {"src": src})]
-                    for statements in (_SAMPLE_BATCHES[stored_key(db)], *_BATCHES):
-                        _move_in_batches(db, statements, src, target)
+                    for batches in (_SAMPLE_BATCHES, *_BATCHES):
+                        _move_in_batches(db, batches, src, target)
                 for query, query_params in steps:
                     db.execute(query, query_params)
                 db.commit()
