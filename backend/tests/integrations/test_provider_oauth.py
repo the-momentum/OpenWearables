@@ -124,7 +124,7 @@ class TestPolarOAuth:
         self, mocker: MockerFixture, respx_mock: respx.MockRouter, client: TestClient, db: Session
     ) -> None:
         """Test Polar OAuth callback handles tokens."""
-        mocker.patch("app.integrations.celery.tasks.sync_vendor_data.delay", autospec=True)
+        mocker.patch("app.services.providers.base_strategy.celery_app")
         # Arrange
 
         from app.integrations.redis_client import get_redis_client
@@ -142,6 +142,9 @@ class TestPolarOAuth:
         def mock_get(key: str) -> Any:
             return redis_store.get(key)
 
+        def mock_getdel(key: str) -> Any:
+            return redis_store.pop(key, None)
+
         def mock_delete(key: str) -> bool:
             redis_store.pop(key, None)
             return True
@@ -150,6 +153,7 @@ class TestPolarOAuth:
         redis_client = get_redis_client()
         redis_client.setex = mock_setex
         redis_client.get = mock_get
+        redis_client.getdel = mock_getdel
         redis_client.delete = mock_delete
 
         factory = ProviderFactory()

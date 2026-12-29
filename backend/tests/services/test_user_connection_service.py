@@ -8,10 +8,12 @@ Tests cover:
 - Managing connection status
 """
 
+import logging
 from datetime import datetime, timedelta, timezone
 from unittest.mock import create_autospec, patch
 from uuid import UUID, uuid4
 
+import httpx
 from pytest_mock import MockerFixture
 from sqlalchemy.orm import Session
 
@@ -22,6 +24,7 @@ from app.schemas.model_crud.user_management import UserConnectionCreate, UserCon
 from app.schemas.sync_status import DataTypeKind
 from app.services.providers.templates.base_oauth import BaseOAuthTemplate
 from app.services.user_connection_service import user_connection_service
+from app.utils.exceptions import ProviderAuthRejectedError, ProviderError
 from tests.factories import UserConnectionFactory, UserFactory
 
 
@@ -586,8 +589,39 @@ class TestUserConnectionServiceDeregisterFromProvider:
         db.refresh(connection)
         assert connection.status == ConnectionStatus.ACTIVE
 
+    def test_gone_grant_is_logged_as_a_warning_and_an_outage_as_an_error(
+        self, db: Session, mocker: MockerFixture
+    ) -> None:
+        """A status that only says the grant is gone is a warning, a provider outage stays an error (#2234)."""
+        user = UserFactory()
+        UserConnectionFactory(
+            user=user,
+            provider="garmin",
+            access_token="valid",
+            token_expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+        )
+        oauth = create_autospec(BaseOAuthTemplate, instance=True)
+        service_logger = logging.getLogger("app.services.user_connection_service")
+        log = mocker.patch.object(service_logger, "log", autospec=True, wraps=service_logger.log)
 
-class TestHistoricalStartOnConnect:
+        for status_code, level, error_type in (
+            (401, logging.WARNING, ProviderAuthRejectedError),
+            (503, logging.ERROR, ProviderError),
+        ):
+            request = httpx.Request("DELETE", "https://apis.garmin.com/wellness-api/rest/user/registration")
+            oauth.deregister_user.side_effect = httpx.HTTPStatusError(
+                "deregister failed", request=request, response=httpx.Response(status_code, request=request)
+            )
+
+            user_connection_service.deregister_from_provider(db, user.id, "garmin", oauth)
+
+            assert log.call_args.args[0] == level
+            logged = log.call_args.kwargs["exc_info"]
+            assert isinstance(logged, error_type)
+            assert logged.upstream_status == status_code
+
+
+class TestReconnectGapStart:
     """On reconnect only the gap since the last sync is backfilled."""
 
     def _hold_data(self, user_id: UUID, provider: str, db: Session) -> None:
@@ -610,35 +644,16 @@ class TestHistoricalStartOnConnect:
         self._hold_data(user.id, "oura", db)
         last = datetime.now(timezone.utc) - timedelta(days=5)
 
-        with patch("app.services.user_connection_service.settings.pull_sync_lookback", timedelta(days=1)):
-            start = user_connection_service.historical_start_on_connect(db, user.id, "oura", last, days=90)
-
-        assert start == last - timedelta(days=1)
-
-    def test_gap_longer_than_window_is_clamped(self, db: Session) -> None:
-        user = UserFactory()
-        self._hold_data(user.id, "oura", db)
-        last = datetime.now(timezone.utc) - timedelta(days=200)
-
-        before = datetime.now(timezone.utc)
-        start = user_connection_service.historical_start_on_connect(db, user.id, "oura", last, days=90)
-
-        assert before - timedelta(days=90) <= start <= datetime.now(timezone.utc) - timedelta(days=90)
+        assert user_connection_service.reconnect_gap_start(db, user.id, "oura", last) == last
 
     def test_no_held_data_uses_full_window(self, db: Session) -> None:
         user = UserFactory()
         self._hold_data(user.id, "whoop", db)
         last = datetime.now(timezone.utc) - timedelta(days=5)
 
-        before = datetime.now(timezone.utc)
-        start = user_connection_service.historical_start_on_connect(db, user.id, "oura", last, days=90)
-
-        assert before - timedelta(days=90) <= start <= datetime.now(timezone.utc) - timedelta(days=90)
+        assert user_connection_service.reconnect_gap_start(db, user.id, "oura", last) is None
 
     def test_first_connect_uses_full_window(self, db: Session) -> None:
         user = UserFactory()
 
-        before = datetime.now(timezone.utc)
-        start = user_connection_service.historical_start_on_connect(db, user.id, "oura", None, days=90)
-
-        assert before - timedelta(days=90) <= start <= datetime.now(timezone.utc) - timedelta(days=90)
+        assert user_connection_service.reconnect_gap_start(db, user.id, "oura", None) is None

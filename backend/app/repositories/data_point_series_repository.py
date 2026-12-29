@@ -6,7 +6,8 @@ from typing import cast as typing_cast
 from uuid import UUID
 
 from psycopg import Connection as PGConnection
-from psycopg.errors import UniqueViolation
+from psycopg import Cursor
+from psycopg.errors import DeadlockDetected, UniqueViolation
 from sqlalchemy import (
     Column,
     ColumnElement,
@@ -48,6 +49,7 @@ from app.models import (
     ProviderPriority,
     SeriesAggregate,
     SeriesSample,
+    User,
 )
 from app.models.series_type_definition import SeriesTypeDefinition
 from app.repositories.aggregate_repository import AggregateRepository
@@ -94,6 +96,8 @@ from app.utils.pagination import decode_bucket_cursor, decode_sample_cursor
 from app.utils.structured_logging import get_logger
 
 logger = get_logger(__name__)
+
+_MERGE_ATTEMPTS = 4
 
 
 class TypeCounts(NamedTuple):
@@ -241,13 +245,12 @@ class WorkoutWindow(NamedTuple):
 
 
 class StoredWindow(NamedTuple):
-    """A writer app's samples of one type in [start, end), less the one with external_id."""
+    """A writer app's samples of one type in [start, end), less the ones spanning exactly that window."""
 
     source_app_id: str | None
     series_type_definition_id: int
     start: datetime
     end: datetime
-    external_id: str | None
 
 
 class Coverage(NamedTuple):
@@ -261,13 +264,14 @@ class Coverage(NamedTuple):
 
 # LATERAL so each window is one range of the (source, type, time) index; a plain join filters type and time after it.
 # Matched by writer app: a series can be filed under another device model. A sample with a window counts when it
-# ends inside the series window, give or take the second the series' whole-second window can lose.
+# ends inside the series window, give or take the second the series' whole-second window can lose. A row spanning
+# exactly the window is the series itself (or its copy under another model): it doesn't cover itself.
 _STORED_IN_WINDOWS = text("""
     SELECT stored.covered, stored.instants, stored.total, stored.largest
     FROM unnest(
         CAST(:app_ids AS text[]), CAST(:type_ids AS integer[]), CAST(:starts AS timestamptz[]),
-        CAST(:ends AS timestamptz[]), CAST(:external_ids AS text[])
-    ) WITH ORDINALITY AS w(source_app_id, type_id, start_at, end_at, external_id, pos)
+        CAST(:ends AS timestamptz[])
+    ) WITH ORDINALITY AS w(source_app_id, type_id, start_at, end_at, pos)
     CROSS JOIN LATERAL (
         SELECT count(*) AS covered, count(*) FILTER (WHERE s.window_seconds IS NULL) AS instants,
             coalesce(sum(s.value), 0) AS total, coalesce(max(s.value), 0) AS largest
@@ -279,7 +283,8 @@ _STORED_IN_WINDOWS = text("""
                 s.window_seconds IS NULL
                 OR s.recorded_at + make_interval(secs => s.window_seconds) <= w.end_at + interval '1 second'
             )
-            AND (w.external_id IS NULL OR s.external_id IS DISTINCT FROM w.external_id)
+            AND (s.recorded_at = w.start_at AND s.recorded_at + make_interval(secs => s.window_seconds) = w.end_at)
+                IS NOT TRUE
     ) stored
     ORDER BY w.pos
 """)
@@ -293,13 +298,11 @@ class WindowedSample(NamedTuple):
     zone_offset: str | None
     value: Decimal
     window_seconds: int
-    external_id: str
 
 
 # The source's windowed rows inside the user's Apple workouts, each span once (a workout is often stored twice).
 # OFFSET 0 bounds each lookup by its span; flattened, the planner scans the source. 1-minute margin: a series may
-# start just before its workout. The repair leaves the row out of its own lookup by external id, which every SDK
-# series has.
+# start just before its workout.
 _WINDOWED_IN_WORKOUTS = text("""
     SELECT series.*
     FROM (
@@ -310,20 +313,40 @@ _WINDOWED_IN_WORKOUTS = text("""
           AND er.category = :category AND er.start_datetime < :before
     ) w
     CROSS JOIN LATERAL (
-        SELECT s.series_type_definition_id, s.recorded_at, s.zone_offset, s.value, s.window_seconds,
-            s.external_id
+        SELECT s.series_type_definition_id, s.recorded_at, s.zone_offset, s.value, s.window_seconds
         FROM series_sample s
         WHERE s.data_source_id = :source_id
           AND s.series_type_definition_id = ANY(:types)
           AND s.recorded_at >= w.start_datetime - interval '1 minute'
           AND s.recorded_at < LEAST(w.end_datetime, :before)
           AND s.window_seconds IS NOT NULL
-          AND s.external_id IS NOT NULL
         OFFSET 0
     ) series
 """)
+_DELETE_RANGE = text("""
+    DELETE FROM series_sample s
+    USING data_source d
+    WHERE d.id = s.data_source_id AND d.user_id = :user_id AND d.provider = :provider
+      AND s.series_type_definition_id = :type_id AND s.recorded_at >= :start AND s.recorded_at < :end
+    RETURNING s.data_source_id, s.recorded_at, s.zone_offset
+""")
+# A day the range emptied keeps no computed aggregate: the rollup only replaces the days it still finds samples in.
+_DELETE_EMPTIED_DAYS = text("""
+    DELETE FROM series_aggregate a
+    USING unnest(CAST(:source_ids AS uuid[]), CAST(:days AS date[])) AS g(source_id, day)
+    WHERE a.data_source_id = g.source_id AND a.series_type_definition_id = :type_id
+      AND a.computed_by = :computed_by AND a.period_kind = :period_kind
+      AND ((a.period_start AT TIME ZONE 'UTC') + a.zone_offset::interval)::date = g.day
+      AND NOT EXISTS (
+          SELECT 1 FROM series_sample s
+          WHERE s.data_source_id = g.source_id AND s.series_type_definition_id = :type_id
+            AND s.recorded_at >= g.day - CAST(:reach AS interval)
+            AND s.recorded_at < g.day + interval '1 day' + CAST(:reach AS interval)
+            AND ((s.recorded_at AT TIME ZONE 'UTC') + coalesce(s.zone_offset, '+00:00')::interval)::date = g.day
+      )
+""")
 _RESTORE_REPLACED = text("""
-    UPDATE series_sample s SET value = k.value, window_seconds = NULL, external_id = NULL
+    UPDATE series_sample s SET value = k.value, window_seconds = NULL
     FROM unnest(CAST(:type_ids AS int[]), CAST(:times AS timestamptz[]), CAST(:values AS numeric[]))
         AS k(type_id, recorded_at, value)
     WHERE s.data_source_id = :source_id AND s.series_type_definition_id = k.type_id AND s.recorded_at = k.recorded_at
@@ -377,13 +400,24 @@ class DataPointSeriesRepository(
         data_source = self.data_source_repo.ensure_for_creator(db_session, creator)
 
         creation_data = creator.model_dump(
-            exclude={*DATA_SOURCE_FIELDS, "series_type", "data_source_id", "period", "session", "is_daily_total"}
+            exclude={
+                *DATA_SOURCE_FIELDS,
+                "series_type",
+                "data_source_id",
+                "period",
+                "session",
+                "is_daily_total",
+                "count",
+            }
         )
 
         # Set the proper values
         creation_data["data_source_id"] = data_source.id
         creation_data["series_type_definition_id"] = get_series_type_id(creator.series_type)
         creation_data["value"] = round(creator.value, SERIES_VALUE_SCALE)
+        creation_data["user_short_id"] = db_session.scalar(select(User.short_id).where(User.id == data_source.user_id))
+        creation_data["source_short_id"] = data_source.short_id
+        creation_data["type_short_id"] = creation_data["series_type_definition_id"]
 
         creation = self.model(**creation_data)
         if creator.period is not None or creator.session is not None:
@@ -453,8 +487,8 @@ class DataPointSeriesRepository(
     def stored_in_windows(
         self, db_session: DbSession, user_id: UUID, windows: Sequence[StoredWindow]
     ) -> list[Coverage]:
-        """Each window's Coverage among the user's samples, in order. A sample with the window's external_id is left
-        out: a re-sent sample doesn't cover itself."""
+        """Each window's Coverage among the user's samples, in order. A sample spanning exactly the window is left out:
+        a series doesn't cover itself."""
         if not windows:
             return []
         # The planner prices a big batch high and JIT-compiles it, which costs more than running it.
@@ -467,7 +501,6 @@ class DataPointSeriesRepository(
                 "type_ids": [window.series_type_definition_id for window in windows],
                 "starts": [window.start for window in windows],
                 "ends": [window.end for window in windows],
-                "external_ids": [window.external_id for window in windows],
             },
         ).all()
         return [Coverage(row.covered, row.instants, row.total, row.largest) for row in rows]
@@ -475,7 +508,7 @@ class DataPointSeriesRepository(
     def windowed_in_apple_workouts(
         self, db_session: DbSession, source_id: UUID, user_id: UUID, type_ids: Collection[int], before: datetime
     ) -> list[WindowedSample]:
-        """The source's samples of these types with a window and an external id, inside the user's Apple workouts
+        """The source's samples of these types with a window, inside the user's Apple workouts
         that started before ``before``; each once."""
         rows = db_session.execute(
             _WINDOWED_IN_WORKOUTS,
@@ -494,13 +527,52 @@ class DataPointSeriesRepository(
     def restore_replaced(
         self, db_session: DbSession, source_id: UUID, replaced: Collection[tuple[int, datetime, Decimal]]
     ) -> None:
-        """Turn each (type, time) row of the source back into the sample it replaced, with no window or external id."""
+        """Turn each (type, time) row of the source back into the sample it replaced, with no window."""
         if replaced:
             type_ids, times, values = zip(*replaced, strict=True)
             db_session.execute(
                 _RESTORE_REPLACED,
                 {"source_id": source_id, "type_ids": list(type_ids), "times": list(times), "values": list(values)},
             )
+
+    def delete_range(
+        self,
+        db_session: DbSession,
+        user_id: UUID,
+        provider: ProviderName,
+        type_id: int,
+        start: datetime,
+        end: datetime,
+    ) -> tuple[int, set[tuple[UUID, date]]]:
+        """Delete the samples of one type every source of the user's provider holds in ``[start, end)`` and queue
+        their days for the rollup; returns how many went and the (source, local day) pairs they left. The caller
+        commits."""
+        rows = db_session.execute(
+            _DELETE_RANGE,
+            {"user_id": user_id, "provider": provider.value, "type_id": type_id, "start": start, "end": end},
+        ).all()
+        days = {(row.data_source_id, local_date(row.recorded_at, row.zone_offset)) for row in rows}
+        mark_dirty_days(db_session, days)
+        return len(rows), days
+
+    def delete_emptied_day_aggregates(
+        self, db_session: DbSession, type_id: int, days: Collection[tuple[UUID, date]]
+    ) -> None:
+        """Drop the computed day aggregates of these (source, local day) pairs that hold no sample of the type."""
+        if not days:
+            return
+        source_ids, local_days = zip(*sorted(days), strict=True)
+        db_session.execute(
+            _DELETE_EMPTIED_DAYS,
+            {
+                "source_ids": list(source_ids),
+                "days": list(local_days),
+                "type_id": type_id,
+                "computed_by": ComputedBy.OPEN_WEARABLES.value,
+                "period_kind": PeriodKind.DAY.value,
+                "reach": OFFSET_REACH,
+            },
+        )
 
     def delete_samples(self, db_session: DbSession, source_id: UUID, keys: Collection[tuple[int, datetime]]) -> None:
         if keys:
@@ -577,7 +649,6 @@ class DataPointSeriesRepository(
     class _StagingRow(NamedTuple):
         """One row as loaded into series_sample_staging via COPY, in column order."""
 
-        external_id: str | None
         data_source_id: UUID
         recorded_at: datetime
         zone_offset: str | None
@@ -588,6 +659,9 @@ class DataPointSeriesRepository(
     # Single source of truth for the COPY/INSERT column list, derived from _StagingRow's
     # own field names above so the SQL text and the row shape can't drift apart.
     _COPY_COLUMNS_SQL = typing_cast(LiteralString, ", ".join(_StagingRow._fields))  # ty:ignore[redundant-cast]
+    _STAGED_COLUMNS_SQL = typing_cast(  # ty:ignore[redundant-cast]
+        LiteralString, ", ".join(f"staged.{name}" for name in _StagingRow._fields)
+    )
 
     def _staging_rows(
         self, creators: list[TimeSeriesSampleCreate], source_map: dict[DataSourceIdentity, UUID]
@@ -604,7 +678,6 @@ class DataPointSeriesRepository(
                 owners[source_id] = (creator.user_id, self.data_source_repo.provider_of(creator).value)
             rows.append(
                 self._StagingRow(
-                    external_id=creator.external_id,
                     data_source_id=source_id,
                     recorded_at=creator.recorded_at,
                     zone_offset=creator.zone_offset,
@@ -655,20 +728,27 @@ class DataPointSeriesRepository(
                 for row in rows:
                     copy.write_row(row)
 
-            cursor.execute(
-                f"""
+            merge: LiteralString = f"""
                     WITH merged AS (
-                        INSERT INTO series_sample ({self._COPY_COLUMNS_SQL})
-                        SELECT {self._COPY_COLUMNS_SQL} FROM series_sample_staging
-                        ORDER BY data_source_id, series_type_definition_id, recorded_at
+                        INSERT INTO series_sample (
+                            {self._COPY_COLUMNS_SQL}, user_short_id, source_short_id, type_short_id
+                        )
+                        SELECT {self._STAGED_COLUMNS_SQL}, owner.short_id, source.short_id,
+                               staged.series_type_definition_id
+                        FROM series_sample_staging staged
+                        -- Outer joins: a source deleted meanwhile must still fail the foreign key, not drop rows
+                        LEFT JOIN data_source source ON source.id = staged.data_source_id
+                        LEFT JOIN "user" owner ON owner.id = source.user_id
+                        ORDER BY staged.data_source_id, staged.series_type_definition_id, staged.recorded_at
                         ON CONFLICT (data_source_id, series_type_definition_id, recorded_at)
                         DO UPDATE SET
-                            external_id = excluded.external_id,
                             value = excluded.value,
                             zone_offset = excluded.zone_offset,
-                            window_seconds = excluded.window_seconds
+                            window_seconds = excluded.window_seconds,
+                            user_short_id = excluded.user_short_id,
+                            source_short_id = excluded.source_short_id,
+                            type_short_id = excluded.type_short_id
                         WHERE series_sample.value IS DISTINCT FROM excluded.value
-                           OR series_sample.external_id IS DISTINCT FROM excluded.external_id
                            OR series_sample.zone_offset IS DISTINCT FROM excluded.zone_offset
                            OR series_sample.window_seconds IS DISTINCT FROM excluded.window_seconds
                         RETURNING (xmax = 0) AS was_insert, series_type_definition_id
@@ -677,7 +757,7 @@ class DataPointSeriesRepository(
                     FROM merged
                     GROUP BY series_type_definition_id
                 """
-            )
+            self._merge_staged(raw_conn, cursor, merge)
             inserted_by_type_id = dict(cursor.fetchall())
 
         # Staged per type across its sources; updated is staged minus inserted, matching the
@@ -697,6 +777,19 @@ class DataPointSeriesRepository(
 
         inserted = sum(inserted_by_type_id.values())
         return WriteCounts(inserted, len(rows) - inserted, by_type)
+
+    @staticmethod
+    def _merge_staged(connection: PGConnection, cursor: Cursor, merge: LiteralString) -> None:
+        """ON CONFLICT settles a sample written by two transactions at once on one unique index only. While the table
+        has two, the other one fails the later writer; tried again, it finds the committed row and updates it."""
+        for attempt in range(1, _MERGE_ATTEMPTS + 1):
+            try:
+                with connection.transaction():
+                    cursor.execute(merge)
+                return
+            except (UniqueViolation, DeadlockDetected):
+                if attempt == _MERGE_ATTEMPTS:
+                    raise
 
     def try_commit(self, db_session: DbSession, creation: SeriesSample) -> SeriesSample:
         try:

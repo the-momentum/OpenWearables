@@ -120,7 +120,7 @@ class DataSourceRepository(
         return (query.populate_existing() if fresh else query).all()
 
     @staticmethod
-    def _lock_users(db_session: DbSession, provider: ProviderName, user_ids: set[UUID]) -> None:
+    def lock_users(db_session: DbSession, provider: ProviderName, user_ids: set[UUID]) -> None:
         """Serialize source creation per user and provider until commit, so concurrent batches see each other's rows."""
         for user_id in sorted(user_ids):
             db_session.execute(
@@ -327,7 +327,7 @@ class DataSourceRepository(
         known = self._load(db_session, provider, user_ids)
         # Inserting or stamping changes which rows a concurrent batch matches, so both run under the lock
         if any(self._match(known, identity, stamp=False) is None for identity, _ in requests):
-            self._lock_users(db_session, provider, user_ids)
+            self.lock_users(db_session, provider, user_ids)
             known = self._load(db_session, provider, user_ids, fresh=True)
         pending: list[DataSource] = []
         resolved: dict[DataSourceIdentity, DataSource] = {}
@@ -345,6 +345,8 @@ class DataSourceRepository(
             return resolved
 
         ProviderPriorityRepository(ProviderPriority).ensure_provider_exists(db_session, provider)
+        # The short id trigger locks each user's row; one order keeps concurrent batches from deadlocking
+        pending.sort(key=lambda row: row.user_id)
         values = [{field: getattr(row, field) for field in _INSERT_FIELDS} for row in pending]
         db_session.execute(insert(self.model).values(values).on_conflict_do_nothing())
         # Re-read so a row a concurrent sync inserted first is returned instead of the transient one
