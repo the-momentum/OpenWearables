@@ -4,7 +4,6 @@ from uuid import UUID, uuid4
 
 from fastapi import status
 
-from app.config import settings
 from app.database import DbSession
 from app.integrations.license_server import (
     LicenseServerClient,
@@ -107,7 +106,6 @@ class AppRegistrationService:
                     "hmac_secret": generate_hmac_secret(),
                     "admin_email": payload.admin_email,
                     "marketing_consent": payload.marketing_consent,
-                    "terms_version": settings.connect_app_terms_version,
                     "status": AppRegistrationStatus.PENDING_VERIFICATION,
                 },
             )
@@ -116,7 +114,6 @@ class AppRegistrationService:
             "instance_id": str(registration.instance_id),
             "public_key": public_key_of(registration.private_key),
             "admin_email": payload.admin_email,
-            "terms_version": settings.connect_app_terms_version,
             "marketing_consent": payload.marketing_consent,
         }
         try:
@@ -129,7 +126,6 @@ class AppRegistrationService:
                 {
                     "admin_email": payload.admin_email,
                     "marketing_consent": payload.marketing_consent,
-                    "terms_version": settings.connect_app_terms_version,
                 },
             )
             if exc.code == "EMAIL_UNAVAILABLE":
@@ -149,7 +145,6 @@ class AppRegistrationService:
             {
                 "admin_email": payload.admin_email,
                 "marketing_consent": payload.marketing_consent,
-                "terms_version": settings.connect_app_terms_version,
                 "status": result["status"],
                 "email_verified_at": result.get("email_verified_at"),
                 "status_checked_at": datetime.now(timezone.utc),
@@ -253,7 +248,6 @@ class AppRegistrationService:
             status=AppRegistrationStatus(registration.status),
             admin_email=registration.admin_email,
             marketing_consent=registration.marketing_consent,
-            terms_version=registration.terms_version,
             email_verified_at=registration.email_verified_at,
             registered_at=registration.created_at,
         )
