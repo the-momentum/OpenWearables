@@ -28,6 +28,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.database import engine
+from app.repositories.series_key import SeriesKey, series_key
 from app.schemas.enums import HealthScoreCategory, ProviderName, SeriesType, get_series_type_id
 from app.services.data_migration_service import data_migration_service
 
@@ -38,35 +39,42 @@ _USERS = text("""
 """)
 # Per user, with the user's Garmin sources bound, so each day is one range of the (source, type, time)
 # index and every statement is short: no snapshot held across the whole history, no table-wide scan
-_LOW_PEAKS = """
-    WITH days AS (
-        SELECT id, value, recorded_at AS day_start,
-               lead(recorded_at) OVER (ORDER BY recorded_at) AS next_start
-        FROM health_score
-        WHERE user_id = :user_id AND provider = :provider AND category = :category
-    )
-    SELECT days.id, peak.value AS peak
-    FROM days
-    CROSS JOIN LATERAL (
-        SELECT max(s.value) AS value
-        FROM series_sample s
-        WHERE s.data_source_id = ANY(:source_ids)
-          AND s.series_type_definition_id = :series_type_id
-          AND s.recorded_at >= days.day_start
-          AND s.recorded_at < CASE
-              WHEN days.next_start <= days.day_start + interval '25 hours' THEN days.next_start
-              ELSE days.day_start + interval '24 hours'
-          END
-    ) peak
-    WHERE peak.value > days.value
-"""
-_COUNT = text(f"SELECT count(*) FROM ({_LOW_PEAKS}) low_peaks")
+_LOW_PEAKS = {
+    key: f"""
+        WITH days AS (
+            SELECT id, value, recorded_at AS day_start,
+                   lead(recorded_at) OVER (ORDER BY recorded_at) AS next_start
+            FROM health_score
+            WHERE user_id = :user_id AND provider = :provider AND category = :category
+        )
+        SELECT days.id, peak.value AS peak
+        FROM days
+        CROSS JOIN LATERAL (
+            SELECT max(s.value) AS value
+            FROM data_source ds
+            JOIN series_sample s ON {key.of_source_sql("s", "ds")}
+            WHERE ds.id = ANY(:source_ids)
+              AND {key.type_sql("s")} = :series_type_id
+              AND s.recorded_at >= days.day_start
+              AND s.recorded_at < CASE
+                  WHEN days.next_start <= days.day_start + interval '25 hours' THEN days.next_start
+                  ELSE days.day_start + interval '24 hours'
+              END
+        ) peak
+        WHERE peak.value > days.value
+    """
+    for key in SeriesKey
+}
+_COUNT = {key: text(f"SELECT count(*) FROM ({_LOW_PEAKS[key]}) low_peaks") for key in SeriesKey}
 # Only ever up: ingestion may have raised a score past its peak in the meantime
-_RAISE = text(f"""
-    UPDATE health_score hs SET value = low.peak
-    FROM ({_LOW_PEAKS}) low
-    WHERE hs.id = low.id AND low.peak > hs.value
-""")
+_RAISE = {
+    key: text(f"""
+        UPDATE health_score hs SET value = low.peak
+        FROM ({_LOW_PEAKS[key]}) low
+        WHERE hs.id = low.id AND low.peak > hs.value
+    """)
+    for key in SeriesKey
+}
 # A sync writing the same scores holds their rows; behind one, a statement fails and the next start
 # retries instead of holding the startup
 _LOCK_TIMEOUT = text("SET lock_timeout = '10s'")
@@ -79,10 +87,10 @@ def raise_garmin_body_battery_peaks(db: Session, *, dry_run: bool) -> int:
         "category": HealthScoreCategory.BODY_BATTERY.value,
         "series_type_id": get_series_type_id(SeriesType.garmin_body_battery),
     }
-    statement = _COUNT if dry_run else _RAISE
+    statements = _COUNT if dry_run else _RAISE
     found = 0
     for user_id, source_ids in db.execute(_USERS, params).all():
-        result = db.execute(statement, {**params, "user_id": user_id, "source_ids": source_ids})
+        result = db.execute(statements[series_key(db)], {**params, "user_id": user_id, "source_ids": source_ids})
         found += (result.scalar() or 0) if dry_run else result.rowcount  # ty: ignore[missing-attribute]
         if not dry_run:
             db.commit()

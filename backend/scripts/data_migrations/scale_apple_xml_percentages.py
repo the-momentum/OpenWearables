@@ -26,6 +26,7 @@ from app.constants.series_types.sdk.metric_types import APPLE_METRIC_TYPE_TO_SER
 from app.database import engine
 from app.integrations.rollup_queue import mark_dirty_days
 from app.repositories.local_day import sample_day_sql
+from app.repositories.series_key import SeriesKey, series_key
 from app.schemas.enums import get_series_type_id, get_series_type_unit
 from app.services.data_migration_service import data_migration_service
 
@@ -39,32 +40,41 @@ PERCENT_TYPE_IDS = sorted(
     }
 )
 
-_FRACTIONS = """
-    s.data_source_id IN (SELECT id FROM data_source WHERE source = :source)
-    AND s.series_type_definition_id = ANY(:types)
-    AND s.value <= 1
-"""
-_COUNT = text(f"SELECT count(*) FROM series_sample s WHERE {_FRACTIONS}")
-_SCALE = text(f"""
-    WITH scaled AS (
-        UPDATE series_sample s SET value = s.value * 100
-        WHERE {_FRACTIONS}
-        RETURNING s.data_source_id, s.recorded_at, s.zone_offset
-    )
-    SELECT data_source_id, {sample_day_sql("scaled")} AS day, count(*) AS samples
-    FROM scaled
-    GROUP BY 1, 2
-""")
+_FRACTIONS = {
+    key: f"""
+        {key.of_source_sql("s", "ds")} AND ds.source = :source
+        AND {key.type_sql("s")} = ANY(:types)
+        AND s.value <= 1
+    """
+    for key in SeriesKey
+}
+_COUNT = {
+    key: text(f"SELECT count(*) FROM series_sample s, data_source ds WHERE {_FRACTIONS[key]}") for key in SeriesKey
+}
+_SCALE = {
+    key: text(f"""
+        WITH scaled AS (
+            UPDATE series_sample s SET value = s.value * 100
+            FROM data_source ds
+            WHERE {_FRACTIONS[key]}
+            RETURNING ds.id AS data_source_id, s.recorded_at, s.zone_offset
+        )
+        SELECT data_source_id, {sample_day_sql("scaled")} AS day, count(*) AS samples
+        FROM scaled
+        GROUP BY 1, 2
+    """)
+    for key in SeriesKey
+}
 
 
 def scale_apple_xml_percentages(db: Session, *, dry_run: bool) -> int:
     """Does not commit; the caller owns the transaction. Returns the number of samples scaled."""
     params = {"source": XML_SOURCE, "types": PERCENT_TYPE_IDS}
     if dry_run:
-        found = db.execute(_COUNT, params).scalar() or 0
+        found = db.execute(_COUNT[series_key(db)], params).scalar() or 0
         print(f"Would scale {found} Apple Health XML percentage(s).\n\nDry run: no changes made.")
         return found
-    days = db.execute(_SCALE, params).all()
+    days = db.execute(_SCALE[series_key(db)], params).all()
     mark_dirty_days(db, [(row.data_source_id, row.day) for row in days])
     scaled = sum(row.samples for row in days)
     print(f"Scaled {scaled} Apple Health XML percentage(s) on {len(days)} day(s).")

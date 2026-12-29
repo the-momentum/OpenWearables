@@ -15,6 +15,7 @@ import argparse
 from sqlalchemy import text
 
 from app.database import SessionLocal
+from app.repositories.series_key import stored_key
 
 SERIES_TYPE_ID = 6
 SERIES_TYPE_CODE = "recovery_score"
@@ -33,8 +34,9 @@ def main(dry_run: bool) -> None:
             )
             return
 
+        type_column = stored_key(db).type_column
         row_count = db.execute(
-            text(f"SELECT COUNT(*) FROM series_sample WHERE series_type_definition_id IN ({_GUARD})"),
+            text(f"SELECT COUNT(*) FROM series_sample WHERE {type_column} IN ({_GUARD})"),
             {"id": SERIES_TYPE_ID, "code": SERIES_TYPE_CODE},
         ).scalar()
         archive_count = db.execute(
@@ -50,7 +52,7 @@ def main(dry_run: bool) -> None:
             return
 
         db.execute(
-            text(f"DELETE FROM series_sample WHERE series_type_definition_id IN ({_GUARD})"),
+            text(f"DELETE FROM series_sample WHERE {type_column} IN ({_GUARD})"),
             {"id": SERIES_TYPE_ID, "code": SERIES_TYPE_CODE},
         )
         db.execute(

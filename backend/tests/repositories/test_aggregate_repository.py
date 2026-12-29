@@ -73,6 +73,7 @@ from tests.factories import (
     provider_day,
     roll_up_everything,
 )
+from tests.utils.series_table import source_ids
 
 # app.services exports the service instance under the module's name, so patch the module itself.
 _ARCHIVAL_SERVICE = importlib.import_module("app.services.archival_service")
@@ -254,7 +255,7 @@ class TestDayValuesMirroredFromSamples:
 
         assert db.query(SeriesAggregate).count() == 0
 
-    def test_a_duplicate_single_create_still_mirrors_its_period(self, db: Session) -> None:
+    def test_a_day_value_sent_again_refreshes_its_row(self, db: Session) -> None:
         source = DataSourceFactory()
         sample = TimeSeriesSampleCreate(
             user_id=source.user_id,
@@ -266,21 +267,12 @@ class TestDayValuesMirroredFromSamples:
         )
         repo = DataPointSeriesRepository(SeriesSample)
 
-        repo.create(db, sample)
-        repo.create(db, sample.model_copy(update={"id": uuid4(), "value": Decimal("8500")}))
+        repo.bulk_create(db, [sample])
+        repo.bulk_create(db, [sample.model_copy(update={"id": uuid4(), "value": Decimal("8500")})])
 
         # A day value is not a sample any more; the second write refreshes the one day row.
         assert db.query(SeriesSample).count() == 0
         assert [row.sum for row in db.query(SeriesAggregate)] == [Decimal("8500")]
-
-    def test_a_single_create_mirrors_its_period_too(self, db: Session) -> None:
-        user = UserFactory()
-
-        DataPointSeriesRepository(SeriesSample).create(
-            db, self._sample(user.id, SeriesType.steps, CalendarPeriod.of_date(DAY))
-        )
-
-        assert [row.sum for row in db.query(SeriesAggregate)] == [Decimal("47.5")]
 
 
 class TestSessionValuesMirrored:
@@ -420,7 +412,7 @@ class TestRollupQueue:
         assert get_redis_client().zcard(DIRTY_DAYS_KEY) == 0
         db.commit()
 
-        source_id = db.query(SeriesSample).one().data_source_id
+        source_id = source_ids(db)[0]
         assert pop_dirty_days(10) == [(source_id, date(2099, 1, 2))]
 
     @pytest.mark.parametrize(
@@ -473,7 +465,7 @@ class TestQueuedDaysOfASource:
         )
         DataPointSeriesRepository(SeriesSample).bulk_create(db, [sample])
         db.commit()
-        source_id = db.query(SeriesSample).one().data_source_id
+        source_id = source_ids(db)[0]
 
         assert queued_days([source_id], date(2099, 1, 1), date(2099, 1, 1)).days == {source_id: {date(2099, 1, 1)}}
 
@@ -602,7 +594,7 @@ class TestSeriesRollup:
         repo = SeriesRollupRepository()
         repo.roll_up(db, source.id, [DAY])
         db.query(SeriesSample).filter(SeriesSample.value == Decimal("160")).delete()
-        db.query(SeriesSample).filter(SeriesSample.series_type_definition_id == steps.id).delete()
+        db.query(SeriesSample).filter(SeriesSample.type_short_id == steps.id).delete()
 
         repo.roll_up(db, source.id, [DAY])
 
@@ -908,7 +900,7 @@ class TestDailyLifecycleJob:
 
         archival_service.run_daily_archival(db)
 
-        assert [sample.data_source_id for sample in db.query(SeriesSample)] == [bad.id]
+        assert source_ids(db) == [bad.id]
         # Not every old day is gone, so none is frozen yet.
         assert db.get(ArchivalSetting, 1).deleted_before is None
 

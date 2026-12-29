@@ -11,8 +11,8 @@ from sqlalchemy.orm import Query, aliased
 from app.database import DbSession
 from app.models import DataSource, EventRecord, MenstrualCycleDetails, User
 from app.models.user_connection import UserConnection
+from app.repositories.data_source_repository import lock_sources
 from app.repositories.repositories import CrudRepository
-from app.repositories.series_key import delete_samples_of
 from app.schemas.auth import ConnectionStatus
 from app.schemas.model_crud.user_management import (
     USER_SORT_COLUMNS,
@@ -64,7 +64,7 @@ class UserRepository(CrudRepository[User, UserCreateInternal, UserUpdateInternal
     def delete(self, db_session: DbSession, originator: User) -> User:
         # The user before its sources, as a sync creating a source locks them
         db_session.execute(select(User.id).where(User.id == originator.id).with_for_update())
-        delete_samples_of(db_session, DataSource.user_id == originator.id)
+        lock_sources(db_session, DataSource.user_id == originator.id)
         return super().delete(db_session, originator)
 
     def get_by_email(self, db_session: DbSession, email: str | None) -> User | None:
