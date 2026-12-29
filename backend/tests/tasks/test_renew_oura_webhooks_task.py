@@ -88,6 +88,25 @@ class TestRenewOuraWebhooks:
 
         mock_retry.assert_called_once_with(kwargs={"subscription_ids": ["sub_2"], "renewed": 1, "errors": 0})
 
+    def test_counts_a_transient_failure_on_the_final_attempt(
+        self, mock_service: MagicMock, mock_provider: MagicMock
+    ) -> None:
+        mock_service.renew_subscriptions.return_value = [
+            {"id": "sub_1", "status": "renewed"},
+            {"id": "sub_2", "status": "error", "error": "429", "retryable": True},
+        ]
+        renew_oura_webhooks.push_request(retries=renew_oura_webhooks.max_retries)
+        try:
+            with (
+                patch.object(renew_oura_webhooks, "retry", autospec=True, side_effect=Retry()) as mock_retry,
+                pytest.raises(Retry),
+            ):
+                renew_oura_webhooks()
+        finally:
+            renew_oura_webhooks.pop_request()
+
+        mock_retry.assert_called_once_with(kwargs={"subscription_ids": ["sub_2"], "renewed": 1, "errors": 1})
+
     def test_retry_carries_counts_from_earlier_attempts(
         self, mock_service: MagicMock, mock_provider: MagicMock
     ) -> None:
