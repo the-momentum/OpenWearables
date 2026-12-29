@@ -90,6 +90,11 @@ Claude: "John slept an average of 7 hours and 45 minutes over the last week.
 His longest sleep was 8h 15m on Monday, and shortest was 6h 30m on Thursday."
 ```
 
+For raw stage intervals, use the ID returned by `get_users` in
+`get_sleep_events(user_id="uuid-1", start_date="2026-01-27", end_date="2026-01-28")`;
+the previous start day includes the overnight session ending on January 28.
+Pass the response's `pagination.next_cursor` as `cursor` to continue.
+
 ### Generic request (no time range specified)
 
 ```

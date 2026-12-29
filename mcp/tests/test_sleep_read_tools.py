@@ -4,6 +4,7 @@ from collections.abc import Awaitable, Callable
 from datetime import date, timedelta
 
 import pytest
+from fastmcp import Client
 from pytest_httpx import HTTPXMock
 
 from app.tools import sleep
@@ -217,3 +218,19 @@ async def test_new_read_tools_propagate_authentication_errors(
     httpx_mock.add_response(method="GET", status_code=401)
     result = await tool(user_id=USER_ID, start_date=START, end_date=END)
     assert "Invalid API key" in result["error"]
+
+
+async def test_mcp_schema_exposes_the_callers_detail_budget() -> None:
+    async with Client(sleep.sleep_router) as client:
+        tools = {tool.name: tool.model_dump(by_alias=True) for tool in await client.list_tools()}
+    summary = tools["get_sleep_summary"]
+    summary_schema = summary.get("inputSchema") or summary["input_schema"]
+    budget = summary_schema["properties"]["record_limit"]
+    assert budget["default"] == 100
+    assert budget["minimum"] == 0
+    assert "maximum" not in budget
+    assert "record_limit" not in summary_schema["required"]
+    assert "cursor" not in summary_schema["properties"]
+    events = tools["get_sleep_events"]
+    event_schema = events.get("inputSchema") or events["input_schema"]
+    assert event_schema["properties"]["limit"]["maximum"] == 30
