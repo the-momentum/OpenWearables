@@ -45,6 +45,7 @@ from app.repositories.repositories import (
     source_filter_conditions,
     utc_bucket_start,
 )
+from app.repositories.series_key import SeriesKey, series_key
 from app.schemas.data_type_coverage import CoverageSpan
 from app.schemas.enums import (
     ComputedBy,
@@ -80,26 +81,29 @@ _EXTERNAL_ID_CATEGORIES = frozenset({EventCategory.WORKOUT, EventCategory.SLEEP}
 # Only the (sleep, series) pairs the sleep lacks: the sleep's own device's readings inside it (rolled up within
 # 15 minutes, until then only samples), else the user's other devices'. Scalar subqueries, so the second is read
 # only where the first is empty, each one index range: joined plainly, the planner hashes the whole sample table.
-_NIGHT_FROM_SAMPLES = text("""
-    SELECT m.record_id, m.type_id, coalesce(
-        (SELECT avg(s.value) FROM series_sample s
-         WHERE s.data_source_id = er.data_source_id AND s.series_type_definition_id = m.type_id
-            AND s.recorded_at >= er.start_datetime AND s.recorded_at <= er.end_datetime),
-        -- A day value the provider sent at an instant inside the sleep (Oura's SpO2 at 00:00 UTC): a sample before
-        -- the aggregate tables, it counted in this average.
-        (SELECT avg(coalesce(a.avg, a.last)) FROM series_aggregate a
-         WHERE a.data_source_id = er.data_source_id AND a.series_type_definition_id = m.type_id
-            AND a.period_kind = 'day' AND a.computed_by = 'provider'
-            AND a.period_start >= er.start_datetime AND a.period_start <= er.end_datetime),
-        (SELECT avg(s.value) FROM data_source other
-         JOIN series_sample s ON s.data_source_id = other.id AND s.series_type_definition_id = m.type_id
-            AND s.recorded_at >= er.start_datetime AND s.recorded_at <= er.end_datetime
-         WHERE other.user_id = own.user_id AND other.id <> own.id)
-    ) AS avg
-    FROM unnest(CAST(:record_ids AS uuid[]), CAST(:type_ids AS integer[])) AS m(record_id, type_id)
-    JOIN event_record er ON er.id = m.record_id
-    JOIN data_source own ON own.id = er.data_source_id
-""")
+_NIGHT_FROM_SAMPLES = {
+    key: text(f"""
+        SELECT m.record_id, m.type_id, coalesce(
+            (SELECT avg(s.value) FROM series_sample s
+             WHERE {key.of_source_sql("s", "own")} AND {key.type_sql("s")} = m.type_id
+                AND s.recorded_at >= er.start_datetime AND s.recorded_at <= er.end_datetime),
+            -- A day value the provider sent at an instant inside the sleep (Oura's SpO2 at 00:00 UTC): a sample before
+            -- the aggregate tables, it counted in this average.
+            (SELECT avg(coalesce(a.avg, a.last)) FROM series_aggregate a
+             WHERE a.data_source_id = er.data_source_id AND a.series_type_definition_id = m.type_id
+                AND a.period_kind = 'day' AND a.computed_by = 'provider'
+                AND a.period_start >= er.start_datetime AND a.period_start <= er.end_datetime),
+            (SELECT avg(s.value) FROM data_source other
+             JOIN series_sample s ON {key.of_source_sql("s", "other")} AND {key.type_sql("s")} = m.type_id
+                AND s.recorded_at >= er.start_datetime AND s.recorded_at <= er.end_datetime
+             WHERE other.user_id = own.user_id AND other.id <> own.id)
+        ) AS avg
+        FROM unnest(CAST(:record_ids AS uuid[]), CAST(:type_ids AS integer[])) AS m(record_id, type_id)
+        JOIN event_record er ON er.id = m.record_id
+        JOIN data_source own ON own.id = er.data_source_id
+    """)
+    for key in SeriesKey
+}
 
 # A night's physiology in a sleep summary, by the key its row carries.
 _SLEEP_PHYSIOLOGY = {
@@ -1542,7 +1546,7 @@ class EventRecordRepository(
         if missing:
             pairs = sorted(missing)
             params = {"record_ids": [r for r, _ in pairs], "type_ids": [t for _, t in pairs]}
-            for row in db_session.execute(_NIGHT_FROM_SAMPLES, params):
+            for row in db_session.execute(_NIGHT_FROM_SAMPLES[series_key(db_session)], params):
                 if row.avg is not None:
                     averages[(row.record_id, row.type_id)] = float(row.avg)
 

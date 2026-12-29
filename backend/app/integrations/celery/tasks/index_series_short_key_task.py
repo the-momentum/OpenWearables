@@ -15,12 +15,12 @@ from app.integrations.celery.tasks import rewrite_series_short_ids_task as rewri
 from app.integrations.redis_client import get_redis_client
 from app.models import DataMigration
 from app.repositories.data_migration_repository import DataMigrationRepository
-from app.repositories.series_short_key_repository import SeriesShortKeyRepository
+from app.repositories.series_short_key_repository import SHORT_KEY_READY, SeriesShortKeyRepository
 from app.utils.structured_logging import get_logger
 
 logger = get_logger(__name__)
 
-MIGRATION = "series_short_key"
+MIGRATION = SHORT_KEY_READY
 # Written by the migration and deleted by its downgrade, so a newer worker still running doesn't build the index again.
 ENABLED = f"{MIGRATION}:enabled"
 # Lets a rolling deploy replace the workers that don't retry a write meeting the second unique index.

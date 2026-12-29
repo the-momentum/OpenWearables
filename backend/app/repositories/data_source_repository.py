@@ -15,6 +15,7 @@ from app.models import DataSource, EventRecord, HealthScore, ProviderPriority
 from app.repositories.data_type_coverage_repository import data_type_coverage_repository
 from app.repositories.provider_priority_repository import ProviderPriorityRepository
 from app.repositories.repositories import CrudRepository
+from app.repositories.series_key import delete_samples_of
 from app.repositories.series_reconcile_repository import NOT_RECONCILED_SOURCE
 from app.schemas.enums import DeviceType, EventCategory, ProviderName
 from app.schemas.model_crud.activities import EventRecordCreate, TimeSeriesSampleCreate
@@ -537,8 +538,8 @@ class DataSourceRepository(
         """Delete all of a user's data for a single provider.
 
         Deletes the user's health_score rows for the provider (some are not linked to
-        a data_source), then the data_source rows. ON DELETE CASCADE on the data_source
-        FK removes every dependent row - event_records, series_sample (+ archive),
+        a data_source), the samples, then the data_source rows. ON DELETE CASCADE on the
+        data_source FK removes every other dependent row - event_records, the sample archive,
         event/sleep/workout/menstrual details and health_scores linked via data_source
         or event_record. Returns the number of data_source rows deleted.
         """
@@ -547,6 +548,7 @@ class DataSourceRepository(
                 and_(HealthScore.user_id == user_id, HealthScore.provider == provider),
             ),
         )
+        delete_samples_of(db_session, self.model.user_id == user_id, self.model.provider == provider)
         result = cast(
             CursorResult,
             db_session.execute(

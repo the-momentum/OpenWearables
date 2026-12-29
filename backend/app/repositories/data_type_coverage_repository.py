@@ -7,6 +7,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from app.database import DbSession
 from app.models import DataTypeCoverage
+from app.repositories.series_key import SeriesKey, series_key
 from app.schemas.data_type_coverage import CoverageSpan
 from app.schemas.sync_status import DataTypeKind
 
@@ -130,11 +131,33 @@ def _pair_spans(table: str, at: str) -> str:
     """
 
 
-_HELD_SERIES_SPANS = f"""
+def _sample_spans(key: SeriesKey) -> str:
+    """Span per (data source, series type) of the samples, for the sources in (:after, :upto]: a probe per pair."""
+    return f"""
+        SELECT ds.id AS data_source_id, t.id AS series_type_definition_id, oldest.at AS first_at, newest.at AS last_at
+        FROM data_source ds
+        JOIN "user" owner ON owner.id = ds.user_id
+        CROSS JOIN series_type_definition t
+        CROSS JOIN LATERAL (
+            SELECT s.recorded_at AS at FROM series_sample s
+            WHERE {key.of_source_and_user_sql("s", "ds", "owner")} AND {key.type_sql("s")} = t.id
+            ORDER BY s.recorded_at LIMIT 1
+        ) oldest
+        CROSS JOIN LATERAL (
+            SELECT s.recorded_at AS at FROM series_sample s
+            WHERE {key.of_source_and_user_sql("s", "ds", "owner")} AND {key.type_sql("s")} = t.id
+            ORDER BY s.recorded_at DESC LIMIT 1
+        ) newest
+        WHERE ds.id > :after AND ds.id <= :upto
+    """
+
+
+_HELD_SERIES_SPANS = {
+    key: f"""
     SELECT ds.user_id, ds.provider, std.code AS data_type, CAST(:series AS varchar) AS kind,
            LEAST(min(s.first_at), now()) AS coverage_start, LEAST(max(s.last_at), now()) AS coverage_end
     FROM (
-        {_pair_spans("series_sample", "recorded_at")}
+        {_sample_spans(key)}
         UNION ALL
         {_pair_spans("data_point_series_archive", "bucket_start_at")}
     ) s
@@ -142,6 +165,8 @@ _HELD_SERIES_SPANS = f"""
     JOIN series_type_definition std ON std.id = s.series_type_definition_id
     GROUP BY ds.user_id, ds.provider, std.code
 """
+    for key in SeriesKey
+}
 
 _HELD_EVENT_SPANS = """
     SELECT ds.user_id, ds.provider, er.category AS data_type, CAST(:event AS varchar) AS kind,
@@ -170,12 +195,18 @@ def _widen_with(spans: str) -> str:
 
 
 _BACKFILL_WRITES = {
-    DataTypeKind.SERIES: text(_widen_with(_HELD_SERIES_SPANS)),
-    DataTypeKind.EVENT: text(_widen_with(_HELD_EVENT_SPANS)),
+    key: {
+        DataTypeKind.SERIES: text(_widen_with(_HELD_SERIES_SPANS[key])),
+        DataTypeKind.EVENT: text(_widen_with(_HELD_EVENT_SPANS)),
+    }
+    for key in SeriesKey
 }
 _BACKFILL_COUNTS = {
-    DataTypeKind.SERIES: text(f"SELECT count(*) FROM ({_HELD_SERIES_SPANS}) spans"),
-    DataTypeKind.EVENT: text(f"SELECT count(*) FROM ({_HELD_EVENT_SPANS}) spans"),
+    key: {
+        DataTypeKind.SERIES: text(f"SELECT count(*) FROM ({_HELD_SERIES_SPANS[key]}) spans"),
+        DataTypeKind.EVENT: text(f"SELECT count(*) FROM ({_HELD_EVENT_SPANS}) spans"),
+    }
+    for key in SeriesKey
 }
 
 
@@ -300,11 +331,13 @@ class DataTypeCoverageRepository:
         ):
             params = {"after": after, "upto": sources[-1], "series": DataTypeKind.SERIES, "event": DataTypeKind.EVENT}
             db_session.execute(_LOCK_FOR_BACKFILL)
+            key = series_key(db_session)
             for kind in found:
                 if dry_run:
-                    found[kind] += db_session.execute(_BACKFILL_COUNTS[kind], params).scalar() or 0
+                    found[kind] += db_session.execute(_BACKFILL_COUNTS[key][kind], params).scalar() or 0
                 else:
-                    found[kind] += db_session.execute(_BACKFILL_WRITES[kind], params).rowcount  # ty: ignore[missing-attribute]
+                    result = db_session.execute(_BACKFILL_WRITES[key][kind], params)
+                    found[kind] += result.rowcount  # ty: ignore[missing-attribute]
             db_session.commit()
             after = sources[-1]
         return found
