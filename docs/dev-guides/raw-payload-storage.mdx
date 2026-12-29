@@ -106,16 +106,27 @@ raw-payloads/apple/sdk/2025-03-12/user-123/f6e5d4c3b2a1.json
 
 #### S3 object metadata
 
-Each object includes metadata for filtering and querying:
+JSON objects include these metadata keys:
 
 | Key | Description |
 |-----|-------------|
 | `source` | Origin type (`sdk`, `webhook`) |
 | `provider` | Provider name (`garmin`, `apple`, `samsung`, etc.) |
-| `size_bytes` | Payload size in bytes |
+| `size-bytes` | UTF-8 payload size in bytes |
 | `timestamp` | ISO 8601 UTC timestamp |
-| `user_id` | User identifier (if available) |
-| `trace_id` | Request trace/batch ID (if available) |
+| `user-id` | User identifier (if available) |
+| `trace-id` | Request trace/batch ID (if available) |
+
+FIT objects carry `provider`, `user-id`, and `activity-id` metadata.
+The metadata names use hyphens because S3 sends them as signed `x-amz-meta-*`
+HTTP headers; proxies such as Caddy can drop underscore-bearing headers and
+cause signature verification failures.
+
+**Upgrade note:** new objects rename `size_bytes` → `size-bytes`, `user_id` →
+`user-id`, `trace_id` → `trace-id`, and FIT `activity_id` → `activity-id`.
+Existing objects are not rewritten. External metadata readers should accept both
+spellings while reading mixed historical/new objects. JSON payload fields, log
+attributes, Sentry breadcrumb fields, object key paths, and payload bytes are unchanged.
 
 #### Finding the payload behind a Sentry error
 

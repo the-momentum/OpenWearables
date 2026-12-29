@@ -23,6 +23,7 @@ def _reset_module_state() -> None:
     raw_payload_storage._s3_bucket = None
     raw_payload_storage._s3_prefix = "raw-payloads"
     raw_payload_storage._s3_client = None
+    raw_payload_storage._fit_files_enabled = False
 
 
 class TestConfigure:
@@ -118,8 +119,8 @@ class TestStoreRawPayload:
         assert call_kwargs["Key"].endswith(".json")
         assert call_kwargs["ContentType"] == "application/json"
         assert call_kwargs["Metadata"]["provider"] == "garmin"
-        assert call_kwargs["Metadata"]["user_id"] == "user-456"
-        assert call_kwargs["Metadata"]["trace_id"] == "trace-xyz"
+        assert call_kwargs["Metadata"]["user-id"] == "user-456"
+        assert call_kwargs["Metadata"]["trace-id"] == "trace-xyz"
 
         body = call_kwargs["Body"].decode("utf-8")
         assert json.loads(body) == {"activity": "running"}
@@ -219,7 +220,35 @@ class TestPutPayloadToS3:
 
         call_kwargs = mock_client.put_object.call_args[1]
         assert call_kwargs["Body"] == "żółw".encode()
-        assert call_kwargs["Metadata"]["size_bytes"] == "7"
+        assert call_kwargs["Metadata"]["size-bytes"] == "7"
+
+    def test_metadata_is_proxy_compatible_without_changing_payload_or_keys(self) -> None:
+        mock_client = _configure_s3(s3_prefix="raw")
+        payload = ' {"user_id": "fixture", "trace_id": "batch", "text": "żółw"}\n'
+
+        ref = raw_payload_storage.put_payload_to_s3(
+            source="sdk", provider="health_connect", payload=payload, user_id="fixture", trace_id="batch"
+        )
+
+        call = mock_client.put_object.call_args.kwargs
+        assert call["Body"] == payload.encode("utf-8")
+        assert call["Key"].startswith("raw/health_connect/sdk/")
+        assert "/fixture/" in call["Key"]
+        assert ref == f"s3://test-bucket/{call['Key']}"
+        assert set(call["Metadata"]) == {"source", "provider", "size-bytes", "timestamp", "user-id", "trace-id"}
+        assert call["Metadata"]["size-bytes"] == str(len(payload.encode("utf-8")))
+        assert call["Metadata"]["user-id"] == "fixture"
+        assert call["Metadata"]["trace-id"] == "batch"
+
+    def test_absent_optional_metadata_does_not_create_aliases(self) -> None:
+        mock_client = _configure_s3()
+        raw_payload_storage.put_payload_to_s3(source="sdk", provider="health_connect", payload="{}")
+        assert set(mock_client.put_object.call_args.kwargs["Metadata"]) == {
+            "source",
+            "provider",
+            "size-bytes",
+            "timestamp",
+        }
 
     def test_returns_none_without_a_client(self) -> None:
         assert raw_payload_storage.put_payload_to_s3(source="sdk", provider="apple", payload="{}") is None
@@ -288,3 +317,27 @@ class TestDeletePayloadFromS3:
         raw_payload_storage.delete_payload_from_s3("nonsense")
 
         mock_client.delete_object.assert_not_called()
+
+
+class TestStoreFitFile:
+    def test_fit_metadata_uses_hyphens_and_preserves_binary_body(self) -> None:
+        mock_client = mock_s3_client()
+        with patch.object(raw_payload_storage, "_create_s3_client", autospec=True, return_value=mock_client):
+            raw_payload_storage.configure("disabled", 1024, s3_bucket="fit-bucket", fit_files_enabled=True)
+        body = b"\x0e\x20\x00\xff.FIT\x00\x80"
+
+        raw_payload_storage.store_fit_file(
+            provider="garmin", fit_bytes=body, user_id="fixture-user", activity_id="fixture-activity"
+        )
+
+        call = mock_client.put_object.call_args.kwargs
+        assert call["Body"] == body
+        assert call["ContentType"] == "application/octet-stream"
+        assert call["Key"].startswith("fit-files/garmin/")
+        assert call["Key"].endswith("/fixture-user/fixture-activity.fit")
+        assert call["Metadata"] == {"provider": "garmin", "user-id": "fixture-user", "activity-id": "fixture-activity"}
+
+    def test_disabled_fit_storage_is_still_a_noop(self) -> None:
+        client = _configure_s3()
+        raw_payload_storage.store_fit_file(provider="garmin", fit_bytes=b"fixture", user_id="user", activity_id="1")
+        client.put_object.assert_not_called()
