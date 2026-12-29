@@ -9,11 +9,16 @@ HealthKit tags on-device data with a source bundle identifier of the form
 The column is now ``VARCHAR(100)``.
 """
 
+from datetime import UTC, datetime
+from decimal import Decimal
+from uuid import uuid4
+
 from sqlalchemy.orm import Session
 
 from app.models import DataSource
 from app.repositories.data_source_repository import DataSourceRepository, SourceDetails
-from app.schemas.enums import DeviceType, ProviderName
+from app.schemas.enums import DeviceType, ProviderName, SeriesType
+from app.schemas.model_crud.activities import TimeSeriesSampleCreate
 from tests.factories import UserFactory
 
 # Realistic Apple HealthKit source bundle id: "com.apple.health." + a UUID.
@@ -112,6 +117,21 @@ class TestDataSourceRepository:
         db.expire_all()
         ds = repo.get_by_identity(db, user.id, ProviderName.HEALTH_CONNECT, None, "com.fitbit.FitbitMobile")
         assert ds.device_type == DeviceType.BAND
+
+    def test_batch_of_samples_stores_the_original_source_name(self, db: Session) -> None:
+        sample = TimeSeriesSampleCreate(
+            id=uuid4(),
+            user_id=UserFactory().id,
+            provider=ProviderName.APPLE,
+            source="Apple Watch",
+            recorded_at=datetime(2026, 12, 1, tzinfo=UTC),
+            value=Decimal(60),
+            series_type=SeriesType.heart_rate,
+        )
+
+        [source_id] = DataSourceRepository(DataSource).resolve_creators(db, [sample]).values()
+
+        assert db.get_one(DataSource, source_id).original_source_name == "Apple Watch"
 
     def test_batch_resolves_stored_empty_model_and_stores_software_version(self, db: Session) -> None:
         user = UserFactory()
