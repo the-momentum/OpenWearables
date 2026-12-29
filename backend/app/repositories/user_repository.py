@@ -62,6 +62,8 @@ class UserRepository(CrudRepository[User, UserCreateInternal, UserUpdateInternal
         return user
 
     def delete(self, db_session: DbSession, originator: User) -> User:
+        # The user before its sources, as a sync creating a source locks them
+        db_session.execute(select(User.id).where(User.id == originator.id).with_for_update())
         delete_samples_of(db_session, DataSource.user_id == originator.id)
         return super().delete(db_session, originator)
 
