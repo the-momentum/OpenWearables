@@ -36,11 +36,11 @@ test('keeps registration, organisation and legal documents on one tab', async ({
 	).toBeVisible();
 	await expect(page.getByRole('link', { name: 'Open Wearables Terms of Service' })).toHaveAttribute(
 		'href',
-		'https://openwearables.io/terms'
+		'https://openwearables.io/ow/terms'
 	);
 	await expect(page.getByRole('link', { name: 'Privacy Policy', exact: true })).toHaveAttribute(
 		'href',
-		'https://openwearables.io/instance-privacy-policy'
+		'https://openwearables.io/ow/privacy-policy'
 	);
 	await expect(page.getByLabel('Organisation name')).toHaveValue('Acme Health');
 	await expect(page.getByLabel('Privacy policy URL')).toBeVisible();

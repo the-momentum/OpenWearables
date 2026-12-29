@@ -19,8 +19,8 @@
 	import { createSubmitFlag, messageFrom } from '#lib/utils/forms.svelte.ts';
 	import type { ActionData, PageData } from './$types';
 
-	const TERMS_OF_SERVICE = 'https://openwearables.io/terms';
-	const PRIVACY_POLICY = 'https://openwearables.io/instance-privacy-policy';
+	const TERMS_OF_SERVICE = 'https://openwearables.io/ow/terms';
+	const PRIVACY_POLICY = 'https://openwearables.io/ow/privacy-policy';
 
 	let { data, form }: { data: PageData; form: ActionData } = $props();
 

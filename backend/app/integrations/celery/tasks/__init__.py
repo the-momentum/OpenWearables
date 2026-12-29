@@ -29,6 +29,7 @@ from .garmin.backfill_timeout import (
 from .garmin.backfill_trigger import (
     trigger_backfill_for_type as trigger_garmin_backfill_for_type,
 )
+from .index_series_short_key_task import index_series_short_key
 from .periodic_sync_task import sync_all_users
 from .process_aws_upload_task import complete_and_process_aws_upload, process_aws_upload
 from .process_sdk_upload_task import process_sdk_upload
@@ -72,6 +73,7 @@ __all__ = [
     "classify_sleep_naps",
     "repair_condensed_series",
     "rewrite_series_short_ids",
+    "index_series_short_key",
     "close_stale_sync_runs",
     "finalize_stale_sleeps",
     "process_sdk_upload",

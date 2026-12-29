@@ -144,7 +144,7 @@ class TestRegistration:
         assert body["status"] == "pending_verification"
         name, sent = license_server.calls[0]
         assert name == "register"
-        assert set(sent) == {"instance_id", "public_key", "admin_email", "terms_version", "marketing_consent"}
+        assert set(sent) == {"instance_id", "public_key", "admin_email", "marketing_consent"}
         assert sent["instance_id"] == body["instance_id"]
         assert sent["marketing_consent"] is True
         stored = db.get(AppRegistration, 1)

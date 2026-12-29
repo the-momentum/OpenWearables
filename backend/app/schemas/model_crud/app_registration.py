@@ -35,7 +35,6 @@ class AppRegistrationRead(BaseModel):
     status: AppRegistrationStatus | None = None
     admin_email: str | None = None
     marketing_consent: bool | None = None
-    terms_version: str | None = None
     email_verified_at: datetime | None = None
     registered_at: datetime | None = None
 
