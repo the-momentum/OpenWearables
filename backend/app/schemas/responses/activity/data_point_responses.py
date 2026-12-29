@@ -57,17 +57,6 @@ class ActivityAggregateResult(TypedDict):
     active_time_minutes: int | None  # Provider-reported daily active time; None when not reported
 
 
-class ActiveMinutesResult(TypedDict):
-    """Result from daily active/sedentary minutes query."""
-
-    activity_date: date
-    source: str | None
-    device_model: str | None
-    active_minutes: int
-    tracked_minutes: int
-    sedentary_minutes: int
-
-
 class IntensityMinutesResult(TypedDict):
     """Result from daily intensity minutes query."""
 

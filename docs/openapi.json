@@ -16190,7 +16190,7 @@
               }
             ],
             "title": "Active Minutes",
-            "description": "Minutes with activity above threshold",
+            "description": "Active time reported by the provider; null when it reports none",
             "example": 60
           },
           "sedentary_minutes": {
@@ -16203,8 +16203,7 @@
               }
             ],
             "title": "Sedentary Minutes",
-            "description": "Minutes with minimal activity",
-            "example": 480
+            "description": "Always null, no provider value is stored yet"
           },
           "intensity_minutes": {
             "anyOf": [
