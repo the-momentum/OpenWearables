@@ -24,6 +24,7 @@ from app.schemas.model_crud.user_management import UserConnectionCreate, UserCon
 from app.schemas.sync_status import DataTypeKind
 from app.services.providers.templates.base_oauth import BaseOAuthTemplate
 from app.services.user_connection_service import user_connection_service
+from app.utils.exceptions import ProviderAuthRejectedError, ProviderError
 from tests.factories import UserConnectionFactory, UserFactory
 
 
@@ -603,7 +604,10 @@ class TestUserConnectionServiceDeregisterFromProvider:
         service_logger = logging.getLogger("app.services.user_connection_service")
         log = mocker.patch.object(service_logger, "log", autospec=True, wraps=service_logger.log)
 
-        for status_code, level in ((401, logging.WARNING), (503, logging.ERROR)):
+        for status_code, level, error_type in (
+            (401, logging.WARNING, ProviderAuthRejectedError),
+            (503, logging.ERROR, ProviderError),
+        ):
             request = httpx.Request("DELETE", "https://apis.garmin.com/wellness-api/rest/user/registration")
             oauth.deregister_user.side_effect = httpx.HTTPStatusError(
                 "deregister failed", request=request, response=httpx.Response(status_code, request=request)
@@ -612,6 +616,9 @@ class TestUserConnectionServiceDeregisterFromProvider:
             user_connection_service.deregister_from_provider(db, user.id, "garmin", oauth)
 
             assert log.call_args.args[0] == level
+            logged = log.call_args.kwargs["exc_info"]
+            assert isinstance(logged, error_type)
+            assert logged.upstream_status == status_code
 
 
 class TestReconnectGapStart:
