@@ -283,9 +283,9 @@ class TestBaseToDictSeriesSample:
         # Assert
         assert isinstance(result, dict)
         assert "id" not in result
-        assert result["data_source_id"] == mapping.id
-        # SeriesSample doesn't have category field, it has series_type_definition_id
-        assert "series_type_definition_id" in result
+        assert result["source_short_id"] == mapping.short_id
+        # SeriesSample doesn't have category field, it has type_short_id
+        assert "type_short_id" in result
 
     def test_base_to_dict_data_point_series_timestamp(self, db: Session) -> None:
         """Test SeriesSample timestamp serialization."""

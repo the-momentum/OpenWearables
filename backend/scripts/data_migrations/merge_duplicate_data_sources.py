@@ -38,6 +38,8 @@ from sqlalchemy.sql.elements import TextClause
 from app.constants.devices_map.device_types import DEVICE_MODEL_PLACEHOLDERS
 from app.database import engine
 from app.integrations.rollup_queue import requeue_dirty_days
+from app.repositories.local_day import sample_day_sql
+from app.repositories.series_key import SeriesKey, stored_key
 from app.services.data_migration_service import data_migration_service
 from app.utils.structured_logging import get_logger
 
@@ -83,17 +85,19 @@ _TARGET = text("""
 
 _RENAME = text("UPDATE data_source SET device_model = :model, source = :source WHERE id = :src")
 # Local days a source holds samples on: once moved, the target's own rows for them are stale
-_SAMPLE_DAYS = text("""
-    SELECT DISTINCT ((recorded_at AT TIME ZONE 'UTC') + coalesce(zone_offset, '+00:00')::interval)::date AS day
-    FROM series_sample WHERE data_source_id = :src
-""")
+_SAMPLE_DAYS = {
+    key: text(f"""
+        SELECT DISTINCT {sample_day_sql("s")} AS day
+        FROM series_sample s WHERE {key.of_source_id_sql("s", ":src")}
+    """)
+    for key in SeriesKey
+}
 
 # Per-event detail tables, keyed by record_id and cascade-deleted with their event
 _DETAIL_TABLES = ("sleep_details", "workout_details", "menstrual_cycle_details")
 
-# Per-source tables batched along their unique index (data_source_id, *key), so every batch is an index range
+# Per-source tables batched along their unique index (source, *key), so every batch is an index range
 _BATCHED_TABLES = {
-    "series_sample": ("series_type_definition_id", "recorded_at"),
     "data_point_series_archive": ("series_type_definition_id", "bucket_start_at", "aggregation_type"),
     "series_aggregate": ("series_type_definition_id", "period_kind", "period_start", "computed_by"),
 }
@@ -106,27 +110,33 @@ class _BatchStatements(NamedTuple):
     move: TextClause
 
 
-def _batch_statements(table: str, key: tuple[str, ...]) -> _BatchStatements:
+def _batch_statements(table: str, key: tuple[str, ...], source: SeriesKey = SeriesKey.LONG) -> _BatchStatements:
     """Key of the batch's last row, then within src up to it: drop copies the target holds, move the rest."""
     columns = ", ".join(key)
     # DESC binds to one column only: the last row of the key order needs it on every column.
     columns_desc = ", ".join(f"{c} DESC" for c in key)
-    up_to_bound = (
-        f"s.data_source_id = :src AND ({', '.join(f's.{c}' for c in key)}) <= ({', '.join(f':{c}' for c in key)})"
+    of_source = source.of_source_id_sql("s", ":src")
+    up_to_bound = f"{of_source} AND ({', '.join(f's.{c}' for c in key)}) <= ({', '.join(f':{c}' for c in key)})"
+    # Both sources belong to one user
+    move_to = (
+        "data_source_id = :tgt"
+        if source is SeriesKey.LONG
+        else "source_short_id = (SELECT short_id FROM data_source WHERE id = :tgt)"
     )
     same_key = " AND ".join(f"t.{c} = s.{c}" for c in key)
     return _BatchStatements(
-        text(f"SELECT {columns} FROM {table} WHERE data_source_id = :src ORDER BY {columns} OFFSET :offset LIMIT 1"),
-        text(f"SELECT {columns} FROM {table} WHERE data_source_id = :src ORDER BY {columns_desc} LIMIT 1"),
+        text(f"SELECT {columns} FROM {table} s WHERE {of_source} ORDER BY {columns} OFFSET :offset LIMIT 1"),
+        text(f"SELECT {columns} FROM {table} s WHERE {of_source} ORDER BY {columns_desc} LIMIT 1"),
         text(f"""
             DELETE FROM {table} s
             WHERE {up_to_bound}
-              AND EXISTS (SELECT 1 FROM {table} t WHERE t.data_source_id = :tgt AND {same_key})
+              AND EXISTS (SELECT 1 FROM {table} t WHERE {source.of_source_id_sql("t", ":tgt")} AND {same_key})
         """),
-        text(f"UPDATE {table} s SET data_source_id = :tgt WHERE {up_to_bound}"),
+        text(f"UPDATE {table} s SET {move_to} WHERE {up_to_bound}"),
     )
 
 
+_SAMPLE_BATCHES = {key: _batch_statements("series_sample", (key.type_column, "recorded_at"), key) for key in SeriesKey}
 _BATCHES = [_batch_statements(table, key) for table, key in _BATCHED_TABLES.items()]
 
 # Move a data source's events, scores and itself into another, after its samples and archive moved.
@@ -358,8 +368,8 @@ def merge_duplicate_data_sources(db: Session, *, dry_run: bool) -> dict[str, int
             moved_days = []
             try:
                 if target is not None:
-                    moved_days = [row.day for row in db.execute(_SAMPLE_DAYS, {"src": src})]
-                    for statements in _BATCHES:
+                    moved_days = [row.day for row in db.execute(_SAMPLE_DAYS[stored_key(db)], {"src": src})]
+                    for statements in (_SAMPLE_BATCHES[stored_key(db)], *_BATCHES):
                         _move_in_batches(db, statements, src, target)
                 for query, query_params in steps:
                     db.execute(query, query_params)

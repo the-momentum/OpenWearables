@@ -17,6 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.models import DataPointSeriesArchive, SeriesSample, SeriesTypeDefinition
+from app.repositories.series_key import SeriesKey
 from app.schemas.enums.aggregation_method import AggregationMethod
 from app.schemas.enums.provider import ProviderName
 from tests.factories import DataPointSeriesFactory, DataSourceFactory
@@ -80,7 +81,8 @@ def _make_archive_row(db: Session, *, provider: ProviderName, type_id: int, buck
 
 
 def _type_ids(db: Session, table: str) -> list[int]:
-    rows = db.execute(text(f"SELECT series_type_definition_id FROM {table}")).scalars().all()
+    column = "type_short_id" if table == "series_sample" else "series_type_definition_id"
+    rows = db.execute(text(f"SELECT {column} FROM {table}")).scalars().all()
     return list(rows)
 
 
@@ -155,9 +157,9 @@ def test_handles_unique_conflict_with_existing_rmssd(db: Session) -> None:
 
     assert result["series_deleted"] == 1
     assert result["series_updated"] == 0
-    rows = db.query(SeriesSample).filter(SeriesSample.data_source_id == source.id).all()
+    rows = db.query(SeriesSample).filter(SeriesKey.SHORT.of_source_id(source.id)).all()
     assert len(rows) == 1
-    assert rows[0].series_type_definition_id == RMSSD_ID
+    assert rows[0].type_short_id == RMSSD_ID
 
 
 def test_relabels_archive_table(db: Session) -> None:

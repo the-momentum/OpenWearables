@@ -18,41 +18,52 @@ import argparse
 from sqlalchemy import text
 
 from app.database import SessionLocal
+from app.repositories.series_key import SeriesKey, series_key
 
 SERIES_TYPE_CODE = "body_fat_percentage"
 
-_AFFECTED_COUNT = text("""
-    SELECT COUNT(*)
-    FROM series_sample dps
-    JOIN series_type_definition std ON std.id = dps.series_type_definition_id
-    WHERE std.code = :code
-      AND dps.value > 100
-""")
+_AFFECTED_COUNT = {
+    key: text(f"""
+        SELECT COUNT(*)
+        FROM series_sample dps
+        JOIN series_type_definition std ON std.id = {key.type_sql("dps")}
+        WHERE std.code = :code
+          AND dps.value > 100
+    """)
+    for key in SeriesKey
+}
 
-_SAMPLE_ROWS = text("""
-    SELECT dps.data_source_id, dps.value, dps.value / 100 AS corrected, ds.provider, dps.recorded_at
-    FROM series_sample dps
-    JOIN series_type_definition std ON std.id = dps.series_type_definition_id
-    JOIN data_source ds ON ds.id = dps.data_source_id
-    WHERE std.code = :code
-      AND dps.value > 100
-    ORDER BY dps.value DESC
-    LIMIT 20
-""")
+_SAMPLE_ROWS = {
+    key: text(f"""
+        SELECT ds.id AS data_source_id, dps.value, dps.value / 100 AS corrected, ds.provider, dps.recorded_at
+        FROM series_sample dps
+        JOIN series_type_definition std ON std.id = {key.type_sql("dps")}
+        JOIN data_source ds ON {key.of_source_sql("dps", "ds")}
+        WHERE std.code = :code
+          AND dps.value > 100
+        ORDER BY dps.value DESC
+        LIMIT 20
+    """)
+    for key in SeriesKey
+}
 
-_UPDATE = text("""
-    UPDATE series_sample dps
-    SET value = dps.value / 100
-    FROM series_type_definition std
-    WHERE std.id = dps.series_type_definition_id
-      AND std.code = :code
-      AND dps.value > 100
-""")
+_UPDATE = {
+    key: text(f"""
+        UPDATE series_sample dps
+        SET value = dps.value / 100
+        FROM series_type_definition std
+        WHERE std.id = {key.type_sql("dps")}
+          AND std.code = :code
+          AND dps.value > 100
+    """)
+    for key in SeriesKey
+}
 
 
 def main(dry_run: bool) -> None:
     with SessionLocal() as db:
-        count = db.execute(_AFFECTED_COUNT, {"code": SERIES_TYPE_CODE}).scalar()
+        key = series_key(db)
+        count = db.execute(_AFFECTED_COUNT[key], {"code": SERIES_TYPE_CODE}).scalar()
 
         if count == 0:
             print("No affected rows — nothing to do.")
@@ -60,7 +71,7 @@ def main(dry_run: bool) -> None:
 
         print(f"Rows with body_fat_percentage > 100: {count}")
 
-        rows = db.execute(_SAMPLE_ROWS, {"code": SERIES_TYPE_CODE}).fetchall()
+        rows = db.execute(_SAMPLE_ROWS[key], {"code": SERIES_TYPE_CODE}).fetchall()
         print(f"\n{'Source':<38} {'Provider':<12} {'Current':>10} {'Corrected':>10}  Recorded at")
         print("-" * 95)
         for row in rows:
@@ -75,7 +86,7 @@ def main(dry_run: bool) -> None:
             print("\nDry run — no changes made.")
             return
 
-        result = db.execute(_UPDATE, {"code": SERIES_TYPE_CODE})
+        result = db.execute(_UPDATE[key], {"code": SERIES_TYPE_CODE})
         db.commit()
         print(f"\nUpdated {result.rowcount} row(s).")
 

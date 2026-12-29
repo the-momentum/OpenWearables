@@ -53,8 +53,8 @@ def average_met(db: Session) -> SeriesTypeDefinition:
 
 
 def _rows(db: Session, table: str) -> list[tuple[int, Decimal]]:
-    value = "value" if table == "series_sample" else "avg"
-    return sorted(db.execute(text(f"SELECT series_type_definition_id, {value} FROM {table}")).tuples().all())
+    columns = "type_short_id, value" if table == "series_sample" else "series_type_definition_id, avg"
+    return sorted(db.execute(text(f"SELECT {columns} FROM {table}")).tuples().all())
 
 
 def test_moves_samples_and_workout_values_onto_physical_effort(db: Session, average_met: SeriesTypeDefinition) -> None:

@@ -4,7 +4,7 @@ from collections.abc import Iterable, Sequence
 from typing import NamedTuple, cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import CursorResult, and_, delete, select, text
+from sqlalchemy import ColumnElement, CursorResult, and_, delete, select, text
 from sqlalchemy.dialects.postgresql import insert
 
 from app.constants.devices_map import infer_device_type, is_host_model
@@ -15,7 +15,6 @@ from app.models import DataSource, EventRecord, HealthScore, ProviderPriority
 from app.repositories.data_type_coverage_repository import data_type_coverage_repository
 from app.repositories.provider_priority_repository import ProviderPriorityRepository
 from app.repositories.repositories import CrudRepository
-from app.repositories.series_key import delete_samples_of
 from app.repositories.series_reconcile_repository import NOT_RECONCILED_SOURCE
 from app.schemas.enums import DeviceType, EventCategory, ProviderName
 from app.schemas.model_crud.activities import EventRecordCreate, TimeSeriesSampleCreate
@@ -105,6 +104,12 @@ def _is_newer_version(candidate: str, current: str | None) -> bool:
         return current is None
     old = _version_key(current) if current is not None else None
     return old is None or new > old
+
+
+def lock_sources(db: DbSession, *where: ColumnElement[bool]) -> None:
+    """Lock the matching sources before deleting them, in the order a sync locks the ones it writes to, so the two
+    can't deadlock."""
+    db.execute(select(DataSource.id).where(*where).order_by(DataSource.id).with_for_update())
 
 
 class DataSourceRepository(
@@ -538,17 +543,17 @@ class DataSourceRepository(
         """Delete all of a user's data for a single provider.
 
         Deletes the user's health_score rows for the provider (some are not linked to
-        a data_source), the samples, then the data_source rows. ON DELETE CASCADE on the
-        data_source FK removes every other dependent row - event_records, the sample archive,
-        event/sleep/workout/menstrual details and health_scores linked via data_source
-        or event_record. Returns the number of data_source rows deleted.
+        a data_source), then the data_source rows. A trigger on data_source deletes their
+        samples, and ON DELETE CASCADE on its FK removes every other dependent row -
+        event_records, the sample archive, event/sleep/workout/menstrual details and
+        health_scores linked via data_source or event_record. Returns the number of data_source rows deleted.
         """
         db_session.execute(
             delete(HealthScore).where(
                 and_(HealthScore.user_id == user_id, HealthScore.provider == provider),
             ),
         )
-        delete_samples_of(db_session, self.model.user_id == user_id, self.model.provider == provider)
+        lock_sources(db_session, self.model.user_id == user_id, self.model.provider == provider)
         result = cast(
             CursorResult,
             db_session.execute(

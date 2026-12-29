@@ -291,7 +291,20 @@ While it runs, the `series_sample` table and the write-ahead log (WAL) grow: eve
 
 The job is done when the `data_migration` table has a row named `series_short_ids`; until then each run logs `Short id rewrite: run ended` with the rows it rewrote.
 
-After that, and at least an hour after the upgrade, a second job builds a new unique index on the short ids, without blocking syncs. The hour leaves time to replace every `celery-worker` and `app` of the earlier version: with two unique indexes, their writes can fail when two syncs store the same sample at once. It needs free disk space for the index and for sorting while it builds, and the index stays next to the existing one until a later version drops that one. The job is done when `data_migration` has a row named `series_short_key`; from then on the app finds samples by the new index, without a restart. If the build fails, for example on a full disk, the job removes what it built and tries again a day later.
+After that, and at least an hour after the upgrade, a second job builds a new unique index on the short ids, without blocking syncs. The hour leaves time to replace every `celery-worker` and `app` of the earlier version: with two unique indexes, their writes can fail when two syncs store the same sample at once. It needs free disk space for the index and for sorting while it builds, and the index stays next to the existing one until the next job drops that one. The job is done when `data_migration` has a row named `series_short_key`; from then on the app finds samples by the new index, without a restart. If the build fails, for example on a full disk, the job removes what it built and tries again a day later.
+
+A third job then compares every sample's short ids with the `data_source_id` and `series_type_definition_id` they replace, and drops those two columns together with the old index and the foreign keys. It reads the whole table in small ranges with a rest after each, and continues where it stopped after a restart. The drop itself takes a fraction of a second; while the job waits for a moment to do it, syncs can pause for up to half a second at a time. If any sample doesn't match, the job keeps the columns, logs an error starting with `Series long key:` and checks again a day later. It is done when `series_sample` has no `data_source_id` column.
+
+Before upgrading, change anything of your own that reads `series_sample` with SQL. A sample's source and user are found by the short ids:
+
+```sql
+SELECT ds.id AS data_source_id, s.type_short_id AS series_type_definition_id, s.recorded_at, s.value
+FROM series_sample s
+JOIN "user" u ON u.short_id = s.user_short_id
+JOIN data_source ds ON ds.user_id = u.id AND ds.short_id = s.source_short_id;
+```
+
+The disk space of the old index is freed at once. The space of the dropped columns is not: new rows are smaller, existing ones keep their size until they are rewritten.
 
 ## Logs
 

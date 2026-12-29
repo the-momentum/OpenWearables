@@ -7,7 +7,7 @@ from uuid import UUID
 
 from psycopg import Connection as PGConnection
 from psycopg import Cursor
-from psycopg.errors import DeadlockDetected, UniqueViolation
+from psycopg.errors import DeadlockDetected, ForeignKeyViolation, UniqueViolation
 from sqlalchemy import (
     Column,
     ColumnElement,
@@ -33,7 +33,6 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
-from sqlalchemy.exc import IntegrityError as SQLAIntegrityError
 from sqlalchemy.orm import Query
 from sqlalchemy.schema import CreateTable
 
@@ -53,7 +52,7 @@ from app.models import (
 )
 from app.models.series_type_definition import SeriesTypeDefinition
 from app.repositories.aggregate_repository import AggregateRepository
-from app.repositories.data_source_repository import DATA_SOURCE_FIELDS, DataSourceIdentity, DataSourceRepository
+from app.repositories.data_source_repository import DataSourceIdentity, DataSourceRepository
 from app.repositories.data_type_coverage_repository import data_type_coverage_repository
 from app.repositories.local_day import OFFSET_REACH
 from app.repositories.repositories import (
@@ -64,7 +63,7 @@ from app.repositories.repositories import (
     utc_bucket_start,
 )
 from app.repositories.series_aggregate_repository import LOCAL_DAY
-from app.repositories.series_key import SeriesKey, series_key
+from app.repositories.series_key import SeriesKey, series_key, stored_key
 from app.repositories.series_reconcile_repository import NOT_RECONCILED_SOURCE
 from app.schemas.data_type_coverage import CoverageSpan
 from app.schemas.enums import (
@@ -380,6 +379,20 @@ _DELETE_SAMPLES = {
 }
 
 
+_STAGING_TYPES = {
+    "data_source_id": PGUUID(as_uuid=True),
+    "series_type_definition_id": Integer(),
+    **{column.name: column.type for column in SeriesSample.__table__.c},
+}
+# The sources a merge writes to, locked so a deletion waits for it; in id order, as deletions lock them.
+_LOCK_STAGED_SOURCES: LiteralString = """
+    SELECT count(*) FROM (
+        SELECT FROM data_source WHERE id IN (SELECT data_source_id FROM series_sample_staging)
+        ORDER BY id FOR KEY SHARE
+    ) locked
+"""
+
+
 class LatestValue(NamedTuple):
     """A series' latest reading and the source it came from."""
 
@@ -389,6 +402,17 @@ class LatestValue(NamedTuple):
     source: str | None
     device_model: str | None
     device_type: str | None
+
+
+class StoredSample(NamedTuple):
+    """A sample as raw reads return it."""
+
+    recorded_at: datetime
+    zone_offset: str | None
+    window_seconds: int | None
+    value: Decimal
+    series_type_definition_id: int
+    data_source: DataSource
 
 
 class AggregatedSample(NamedTuple):
@@ -412,44 +436,6 @@ class DataPointSeriesRepository(
         self.data_source_repo = DataSourceRepository()
         self.series_aggregate_repo = AggregateRepository(SeriesAggregate)
         self.event_aggregate_repo = AggregateRepository(EventRecordAggregate)
-
-    def create(self, db_session: DbSession, creator: TimeSeriesSampleCreate) -> SeriesSample:
-        """Create a data point sample, or return existing if duplicate.
-
-        Handles duplicate records gracefully by catching IntegrityError and
-        returning the existing record instead.
-        """
-        data_source = self.data_source_repo.ensure_for_creator(db_session, creator)
-
-        creation_data = creator.model_dump(
-            exclude={
-                *DATA_SOURCE_FIELDS,
-                "series_type",
-                "data_source_id",
-                "period",
-                "session",
-                "is_daily_total",
-                "count",
-            }
-        )
-
-        # Set the proper values
-        creation_data["data_source_id"] = data_source.id
-        creation_data["series_type_definition_id"] = get_series_type_id(creator.series_type)
-        creation_data["value"] = round(creator.value, SERIES_VALUE_SCALE)
-        creation_data["user_short_id"] = db_session.scalar(select(User.short_id).where(User.id == data_source.user_id))
-        creation_data["source_short_id"] = data_source.short_id
-        creation_data["type_short_id"] = creation_data["series_type_definition_id"]
-
-        creation = self.model(**creation_data)
-        if creator.period is not None or creator.session is not None:
-            # A day or session value lives in the aggregate tables only.
-            self._mirror_aggregates(db_session, [creator], {DataSourceIdentity.of(creator): data_source.id})
-            db_session.commit()
-            return creation
-        db_session.add(creation)
-        mark_dirty_days(db_session, [(data_source.id, local_date(creator.recorded_at, creator.zone_offset))])
-        return self.try_commit(db_session, creation)
 
     def bulk_create(self, db_session: DbSession, creators: list[TimeSeriesSampleCreate]) -> WriteCounts:
         """Bulk create data point samples.
@@ -679,12 +665,9 @@ class DataPointSeriesRepository(
         value: Decimal | float | int
         series_type_definition_id: int
 
-    # Single source of truth for the COPY/INSERT column list, derived from _StagingRow's
+    # Single source of truth for the COPY column list, derived from _StagingRow's
     # own field names above so the SQL text and the row shape can't drift apart.
     _COPY_COLUMNS_SQL = typing_cast(LiteralString, ", ".join(_StagingRow._fields))  # ty:ignore[redundant-cast]
-    _STAGED_COLUMNS_SQL = typing_cast(  # ty:ignore[redundant-cast]
-        LiteralString, ", ".join(f"staged.{name}" for name in _StagingRow._fields)
-    )
 
     def _staging_rows(
         self, creators: list[TimeSeriesSampleCreate], source_map: dict[DataSourceIdentity, UUID]
@@ -733,11 +716,10 @@ class DataPointSeriesRepository(
         assert raw_conn is not None, "no DBAPI connection on an active Session"
         with raw_conn.cursor() as cursor:
             # Create the temporary staging table for bulk-importing data points.
-            model_columns = SeriesSample.__table__.c
             staging_table = Table(
                 "series_sample_staging",
                 MetaData(),
-                *(Column(name, model_columns[name].type) for name in self._StagingRow._fields),
+                *(Column(name, _STAGING_TYPES[name]) for name in self._StagingRow._fields),
                 prefixes=["TEMPORARY"],
                 postgresql_on_commit="DELETE ROWS",
             )
@@ -751,17 +733,29 @@ class DataPointSeriesRepository(
                 for row in rows:
                     copy.write_row(row)
 
+            source_ids = {row.data_source_id for row in rows}
+            cursor.execute(_LOCK_STAGED_SOURCES)
+            locked = cursor.fetchone()
+            if locked != (len(source_ids),):
+                # What a foreign key would raise, which callers take for a user deleted meanwhile
+                raise ForeignKeyViolation("a data source of these samples was deleted meanwhile")
+
+            old_columns: LiteralString = ""
+            old_values: LiteralString = ""
+            if stored_key(db_session) is SeriesKey.LONG:
+                old_columns = "data_source_id, series_type_definition_id,"
+                old_values = "staged.data_source_id, staged.series_type_definition_id,"
             merge: LiteralString = f"""
                     WITH merged AS (
                         INSERT INTO series_sample (
-                            {self._COPY_COLUMNS_SQL}, user_short_id, source_short_id, type_short_id
+                            {old_columns} recorded_at, zone_offset, window_seconds, value,
+                            user_short_id, source_short_id, type_short_id
                         )
-                        SELECT {self._STAGED_COLUMNS_SQL}, owner.short_id, source.short_id,
-                               staged.series_type_definition_id
+                        SELECT {old_values} staged.recorded_at, staged.zone_offset, staged.window_seconds, staged.value,
+                               owner.short_id, source.short_id, staged.series_type_definition_id
                         FROM series_sample_staging staged
-                        -- Outer joins: a source deleted meanwhile must still fail the foreign key, not drop rows
-                        LEFT JOIN data_source source ON source.id = staged.data_source_id
-                        LEFT JOIN "user" owner ON owner.id = source.user_id
+                        JOIN data_source source ON source.id = staged.data_source_id
+                        JOIN "user" owner ON owner.id = source.user_id
                         ORDER BY staged.data_source_id, staged.series_type_definition_id, staged.recorded_at
                         ON CONFLICT ({series_key(db_session).unique_columns_sql})
                         DO UPDATE SET
@@ -774,11 +768,11 @@ class DataPointSeriesRepository(
                         WHERE series_sample.value IS DISTINCT FROM excluded.value
                            OR series_sample.zone_offset IS DISTINCT FROM excluded.zone_offset
                            OR series_sample.window_seconds IS DISTINCT FROM excluded.window_seconds
-                        RETURNING (xmax = 0) AS was_insert, series_type_definition_id
+                        RETURNING (xmax = 0) AS was_insert, type_short_id
                     )
-                    SELECT series_type_definition_id, count(*) FILTER (WHERE was_insert) AS inserted
+                    SELECT type_short_id, count(*) FILTER (WHERE was_insert) AS inserted
                     FROM merged
-                    GROUP BY series_type_definition_id
+                    GROUP BY type_short_id
                 """
             self._merge_staged(raw_conn, cursor, merge)
             inserted_by_type_id = dict(cursor.fetchall())
@@ -814,31 +808,6 @@ class DataPointSeriesRepository(
                 if attempt == _MERGE_ATTEMPTS:
                     raise
 
-    def try_commit(self, db_session: DbSession, creation: SeriesSample) -> SeriesSample:
-        try:
-            db_session.commit()
-            db_session.refresh(creation)
-            return creation
-        except SQLAIntegrityError as e:
-            if isinstance(e.orig, UniqueViolation):
-                db_session.rollback()
-
-                # Query for existing record using the unique constraint fields
-                existing = (
-                    db_session.query(self.model)
-                    .filter(
-                        self.model.data_source_id == creation.data_source_id,
-                        self.model.series_type_definition_id == creation.series_type_definition_id,
-                        self.model.recorded_at == creation.recorded_at,
-                    )
-                    .first()
-                )
-
-                if existing:
-                    return existing
-            # Re-raise if not a duplicate or if existing record not found
-            raise
-
     def get_samples(
         self,
         db_session: DbSession,
@@ -846,7 +815,7 @@ class DataPointSeriesRepository(
         types: list[SeriesType],
         user_id: UUID,
         source_by_type: dict[int, UUID] | None = None,
-    ) -> tuple[list[tuple[SeriesSample, DataSource]], int | None]:
+    ) -> tuple[list[StoredSample], int | None]:
         """Get data points with filtering and keyset pagination.
 
         Returns (samples, total_count). The count is a full aggregate over the largest table in
@@ -856,11 +825,15 @@ class DataPointSeriesRepository(
         key = series_key(db_session)
         query = self._apply_sample_filters(
             key,
-            db_session.query(self.model, DataSource)
-            .join(
+            db_session.query(
+                self.model.recorded_at,
+                self.model.zone_offset,
+                self.model.window_seconds,
+                self.model.value,
+                key.type_id,
                 DataSource,
-                key.of_source(),
             )
+            .join(DataSource, key.of_source())
             .filter(DataSource.user_id == user_id),
             params,
             types,
@@ -882,9 +855,9 @@ class DataPointSeriesRepository(
                 query = query.order_by(*(column.desc() for column in order))
                 # Limit + 1 to check for previous page
                 limit = params.limit or 50
-                results = query.limit(limit + 1).all()
+                results = [StoredSample(*row) for row in query.limit(limit + 1)]
                 # Reverse to get correct order
-                return list(reversed(results)), total_count
+                return results[::-1], total_count
             # Forward pagination: get items AFTER cursor
             query = query.filter(tuple_(*order) > (cursor_ts, cursor_source, cursor_type))
 
@@ -893,7 +866,7 @@ class DataPointSeriesRepository(
 
         # Limit + 1 to check for next page
         limit = params.limit or 50
-        return query.limit(limit + 1).all(), total_count
+        return [StoredSample(*row) for row in query.limit(limit + 1)], total_count
 
     def get_aggregated_samples(
         self,

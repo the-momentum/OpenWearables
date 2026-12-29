@@ -19,6 +19,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.database import engine
+from app.repositories.series_key import SeriesKey, stored_key
 from app.schemas.enums import ProviderName
 from app.schemas.enums.series_types import SeriesType, get_series_type_id
 from app.services.data_migration_service import data_migration_service
@@ -30,15 +31,20 @@ _PARAMS = {
 
 _SOURCES = text("SELECT id FROM data_source WHERE provider = :provider ORDER BY id")
 
-# series_sample: unique on (data_source_id, series_type_definition_id, recorded_at)
-_SERIES_SCOPE = "dps.data_source_id = :source AND dps.series_type_definition_id = :active_energy"
+# series_sample: unique on (source, type, recorded_at), by the columns of either key
+_SERIES_SCOPE = {
+    key: f"{key.of_source_id_sql('dps', ':source')} AND {key.type_sql('dps')} = :active_energy" for key in SeriesKey
+}
 # Rows deleted rather than relabeled: no-wear zeros, and duplicates of an existing total_energy row.
-_SERIES_DROP = """(dps.value = 0 OR EXISTS (
-    SELECT 1 FROM series_sample e
-    WHERE e.data_source_id = dps.data_source_id
-      AND e.series_type_definition_id = :total_energy
-      AND e.recorded_at = dps.recorded_at
-))"""
+_SERIES_DROP = {
+    key: f"""(dps.value = 0 OR EXISTS (
+        SELECT 1 FROM series_sample e
+        WHERE {key.same_source_sql("e", "dps")}
+          AND {key.type_sql("e")} = :total_energy
+          AND e.recorded_at = dps.recorded_at
+    ))"""
+    for key in SeriesKey
+}
 
 # data_point_series_archive: unique on (data_source_id, series_type_definition_id, bucket_start_at, aggregation_type)
 _ARCHIVE_SCOPE = "a.data_source_id = :source AND a.series_type_definition_id = :active_energy"
@@ -50,17 +56,25 @@ _ARCHIVE_DROP = """(a.value = 0 OR EXISTS (
       AND e.aggregation_type = a.aggregation_type
 ))"""
 
-_COUNTS = text(f"""
-    SELECT
-        (SELECT count(*) FROM series_sample dps WHERE {_SERIES_SCOPE}),
-        (SELECT count(*) FROM series_sample dps WHERE {_SERIES_SCOPE} AND {_SERIES_DROP}),
-        (SELECT count(*) FROM data_point_series_archive a WHERE {_ARCHIVE_SCOPE}),
-        (SELECT count(*) FROM data_point_series_archive a WHERE {_ARCHIVE_SCOPE} AND {_ARCHIVE_DROP})
-""")
+_COUNTS = {
+    key: text(f"""
+        SELECT
+            (SELECT count(*) FROM series_sample dps WHERE {_SERIES_SCOPE[key]}),
+            (SELECT count(*) FROM series_sample dps WHERE {_SERIES_SCOPE[key]} AND {_SERIES_DROP[key]}),
+            (SELECT count(*) FROM data_point_series_archive a WHERE {_ARCHIVE_SCOPE}),
+            (SELECT count(*) FROM data_point_series_archive a WHERE {_ARCHIVE_SCOPE} AND {_ARCHIVE_DROP})
+    """)
+    for key in SeriesKey
+}
 # Deletes run before updates, so the updates only see rows that can be relabeled without
 # hitting the unique constraint
-_SERIES_DELETE = text(f"DELETE FROM series_sample dps WHERE {_SERIES_SCOPE} AND {_SERIES_DROP}")
-_SERIES_UPDATE = text(f"UPDATE series_sample dps SET series_type_definition_id = :total_energy WHERE {_SERIES_SCOPE}")
+_SERIES_DELETE = {
+    key: text(f"DELETE FROM series_sample dps WHERE {_SERIES_SCOPE[key]} AND {_SERIES_DROP[key]}") for key in SeriesKey
+}
+_SERIES_UPDATE = {
+    key: text(f"UPDATE series_sample dps SET {key.type_column} = :total_energy WHERE {_SERIES_SCOPE[key]}")
+    for key in SeriesKey
+}
 _ARCHIVE_DELETE = text(f"DELETE FROM data_point_series_archive a WHERE {_ARCHIVE_SCOPE} AND {_ARCHIVE_DROP}")
 _ARCHIVE_UPDATE = text(
     f"UPDATE data_point_series_archive a SET series_type_definition_id = :total_energy WHERE {_ARCHIVE_SCOPE}"
@@ -72,16 +86,17 @@ def relabel_whoop_active_energy(db: Session, *, dry_run: bool) -> dict[str, int]
     result = dict.fromkeys(("series_updated", "series_deleted", "archive_updated", "archive_deleted"), 0)
     sources = db.execute(_SOURCES, {"provider": ProviderName.WHOOP.value}).scalars().all()
     for source in sources:
+        key = stored_key(db)
         params = {**_PARAMS, "source": source}
         if dry_run:
-            series, series_dropped, archive, archive_dropped = db.execute(_COUNTS, params).one()
+            series, series_dropped, archive, archive_dropped = db.execute(_COUNTS[key], params).one()
             result["series_updated"] += series - series_dropped
             result["series_deleted"] += series_dropped
             result["archive_updated"] += archive - archive_dropped
             result["archive_deleted"] += archive_dropped
             continue
-        result["series_deleted"] += db.execute(_SERIES_DELETE, params).rowcount  # ty: ignore[missing-attribute]
-        result["series_updated"] += db.execute(_SERIES_UPDATE, params).rowcount  # ty: ignore[missing-attribute]
+        result["series_deleted"] += db.execute(_SERIES_DELETE[key], params).rowcount  # ty: ignore[missing-attribute]
+        result["series_updated"] += db.execute(_SERIES_UPDATE[key], params).rowcount  # ty: ignore[missing-attribute]
         result["archive_deleted"] += db.execute(_ARCHIVE_DELETE, params).rowcount  # ty: ignore[missing-attribute]
         result["archive_updated"] += db.execute(_ARCHIVE_UPDATE, params).rowcount  # ty: ignore[missing-attribute]
         db.commit()

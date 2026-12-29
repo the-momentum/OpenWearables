@@ -17,6 +17,7 @@ from app.models.archival_setting import ArchivalSetting
 from app.repositories import ProviderPriorityRepository
 from app.repositories.data_migration_repository import DataMigrationRepository
 from app.repositories.data_source_repository import DataSourceRepository
+from app.repositories.series_key import SeriesKey
 from app.repositories.series_reconcile_repository import RECONCILED_SERIES, SeriesReconcileRepository
 from app.repositories.series_rollup_repository import SeriesRollupRepository
 from app.schemas.enums import (
@@ -397,7 +398,7 @@ class TestReconcileInTheRollup:
         _steps(ring, DAY, 12, 30)
         ranking = priority_service.get_source_ranking(db)
         SeriesReconcileRepository().reconcile(db, watch.user_id, [DAY], ranking, keep_existing=True)
-        db.query(SeriesSample).filter(SeriesSample.data_source_id == watch.id).delete()
+        db.query(SeriesSample).filter(SeriesKey.SHORT.of_source_id(watch.id)).delete()
 
         SeriesReconcileRepository().reconcile(db, watch.user_id, [DAY], ranking, keep_existing=True)
 
