@@ -220,11 +220,12 @@ class TestAppleXmlWorkoutDistanceAndSteps:
 
         assert metrics["distance"] is None
 
-    def test_leaves_out_distance_in_an_unconvertible_unit(self, service: XMLService) -> None:
+    @pytest.mark.parametrize(("reported", "unit"), [("5", "furlong"), ("42195", "km")])
+    def test_leaves_out_a_distance_it_cant_store(self, service: XMLService, reported: str, unit: str) -> None:
         metrics = service._init_metrics()
 
         service._update_metrics_from_stat(
-            metrics, {"type": "HKQuantityTypeIdentifierDistanceWalkingRunning", "sum": "5", "unit": "furlong"}
+            metrics, {"type": "HKQuantityTypeIdentifierDistanceWalkingRunning", "sum": reported, "unit": unit}
         )
 
         assert metrics["distance"] is None

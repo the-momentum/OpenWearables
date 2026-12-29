@@ -30,6 +30,9 @@ from app.utils.units import EnergyUnit, LengthUnit, UnitConverter
 
 logger = get_logger(__name__)
 
+# What workout_details.distance can hold. Metres typed as kilometres go over it and would fail the whole import.
+_MAX_WORKOUT_DISTANCE_M = 9_999_999
+
 _ENERGY_SERIES = {
     "hkquantitytypeidentifieractiveenergyburned": SeriesType.active_energy,
     "hkquantitytypeidentifierbasalenergyburned": SeriesType.basal_energy,
@@ -333,9 +336,9 @@ class XMLService:
         # Summed like the energy below: a multisport workout has a distance per sport
         if total is not None and raw_unit is not None and "distance" in lowered:
             distance = UnitConverter.convert_raw(total, raw_unit, LengthUnit.m)
-            if distance is None:
+            if distance is None or distance > _MAX_WORKOUT_DISTANCE_M:
                 logger.warning(
-                    "Workout distance in an unconvertible unit left out",
+                    "Workout distance out of range or in an unconvertible unit left out",
                     provider="apple_xml",
                     task="process_xml_upload",
                     unit=raw_unit,
