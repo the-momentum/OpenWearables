@@ -47,6 +47,7 @@ logger = get_logger("app.scripts.merge_duplicate_data_sources")
 
 # Rows per committed batch when moving samples/archive and deleting duplicate events
 _BATCH_SIZE = 50_000
+_LOCK_TARGET = text("SELECT FROM data_source WHERE id = :tgt FOR KEY SHARE")
 # A live sync holding a lock fails the step instead of stalling startup; the next run retries it
 _LOCK_TIMEOUT = text("SET lock_timeout = '10s'")
 
@@ -318,6 +319,8 @@ def _move_in_batches(
         if bound is None:
             return
         params = {"src": src, "tgt": tgt, **bound}
+        # Samples have no foreign key to do it: a deletion of the target waits for the batch
+        db.execute(_LOCK_TARGET, params)
         db.execute(statements.drop_copies, params)
         db.execute(statements.move, params)
         db.commit()
