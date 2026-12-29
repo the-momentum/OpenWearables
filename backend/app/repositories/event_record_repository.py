@@ -19,6 +19,7 @@ from sqlalchemy import (
     desc,
     func,
     literal_column,
+    or_,
     select,
     text,
     tuple_,
@@ -33,6 +34,7 @@ from app.constants.series_types.workout_detail_stats import WORKOUT_DETAIL_STATS
 from app.database import DbSession
 from app.integrations.rollup_queue import mark_dirty_days
 from app.models import DataSource, EventRecord, EventRecordAggregate, HealthScore, SleepDetails, WorkoutDetails
+from app.models.event_record import EXTERNAL_ID_KEYED_CATEGORIES, EXTERNAL_ID_KEYED_WHERE, TIME_KEYED_WHERE
 from app.repositories.data_source_repository import DATA_SOURCE_FIELDS, DataSourceIdentity, DataSourceRepository
 from app.repositories.data_type_coverage_repository import data_type_coverage_repository
 from app.repositories.health_score_repository import HealthScoreRepository
@@ -43,6 +45,7 @@ from app.repositories.repositories import (
     source_filter_conditions,
     utc_bucket_start,
 )
+from app.repositories.series_key import SeriesKey, series_key
 from app.schemas.data_type_coverage import CoverageSpan
 from app.schemas.enums import (
     ComputedBy,
@@ -59,7 +62,7 @@ from app.schemas.model_crud.activities import (
     StatColumn,
 )
 from app.schemas.sync_status import DataTypeKind
-from app.utils.dates import local_date
+from app.utils.dates import as_utc, local_date
 from app.utils.pagination import decode_cursor
 
 
@@ -78,26 +81,29 @@ _EXTERNAL_ID_CATEGORIES = frozenset({EventCategory.WORKOUT, EventCategory.SLEEP}
 # Only the (sleep, series) pairs the sleep lacks: the sleep's own device's readings inside it (rolled up within
 # 15 minutes, until then only samples), else the user's other devices'. Scalar subqueries, so the second is read
 # only where the first is empty, each one index range: joined plainly, the planner hashes the whole sample table.
-_NIGHT_FROM_SAMPLES = text("""
-    SELECT m.record_id, m.type_id, coalesce(
-        (SELECT avg(s.value) FROM series_sample s
-         WHERE s.data_source_id = er.data_source_id AND s.series_type_definition_id = m.type_id
-            AND s.recorded_at >= er.start_datetime AND s.recorded_at <= er.end_datetime),
-        -- A day value the provider sent at an instant inside the sleep (Oura's SpO2 at 00:00 UTC): a sample before
-        -- the aggregate tables, it counted in this average.
-        (SELECT avg(coalesce(a.avg, a.last)) FROM series_aggregate a
-         WHERE a.data_source_id = er.data_source_id AND a.series_type_definition_id = m.type_id
-            AND a.period_kind = 'day' AND a.computed_by = 'provider'
-            AND a.period_start >= er.start_datetime AND a.period_start <= er.end_datetime),
-        (SELECT avg(s.value) FROM data_source other
-         JOIN series_sample s ON s.data_source_id = other.id AND s.series_type_definition_id = m.type_id
-            AND s.recorded_at >= er.start_datetime AND s.recorded_at <= er.end_datetime
-         WHERE other.user_id = own.user_id AND other.id <> own.id)
-    ) AS avg
-    FROM unnest(CAST(:record_ids AS uuid[]), CAST(:type_ids AS integer[])) AS m(record_id, type_id)
-    JOIN event_record er ON er.id = m.record_id
-    JOIN data_source own ON own.id = er.data_source_id
-""")
+_NIGHT_FROM_SAMPLES = {
+    key: text(f"""
+        SELECT m.record_id, m.type_id, coalesce(
+            (SELECT avg(s.value) FROM series_sample s
+             WHERE {key.of_source_sql("s", "own")} AND {key.type_sql("s")} = m.type_id
+                AND s.recorded_at >= er.start_datetime AND s.recorded_at <= er.end_datetime),
+            -- A day value the provider sent at an instant inside the sleep (Oura's SpO2 at 00:00 UTC): a sample before
+            -- the aggregate tables, it counted in this average.
+            (SELECT avg(coalesce(a.avg, a.last)) FROM series_aggregate a
+             WHERE a.data_source_id = er.data_source_id AND a.series_type_definition_id = m.type_id
+                AND a.period_kind = 'day' AND a.computed_by = 'provider'
+                AND a.period_start >= er.start_datetime AND a.period_start <= er.end_datetime),
+            (SELECT avg(s.value) FROM data_source other
+             JOIN series_sample s ON {key.of_source_sql("s", "other")} AND {key.type_sql("s")} = m.type_id
+                AND s.recorded_at >= er.start_datetime AND s.recorded_at <= er.end_datetime
+             WHERE other.user_id = own.user_id AND other.id <> own.id)
+        ) AS avg
+        FROM unnest(CAST(:record_ids AS uuid[]), CAST(:type_ids AS integer[])) AS m(record_id, type_id)
+        JOIN event_record er ON er.id = m.record_id
+        JOIN data_source own ON own.id = er.data_source_id
+    """)
+    for key in SeriesKey
+}
 
 # A night's physiology in a sleep summary, by the key its row carries.
 _SLEEP_PHYSIOLOGY = {
@@ -183,7 +189,7 @@ class EventRecordRepository(
             db_session.query(self.model)
             .filter(
                 self.model.data_source_id == data_source_id,
-                self.model.category != EventCategory.MEAL,
+                self.model.category.not_in(EXTERNAL_ID_KEYED_CATEGORIES),
                 self.model.start_datetime == start,
                 self.model.end_datetime == end,
             )
@@ -464,7 +470,8 @@ class EventRecordRepository(
         db_session: DbSession,
         creators: list[EventRecordCreate],
     ) -> dict[UUID, UUID]:
-        """Insert non-meal records, skipping existing ones. Meals go through bulk_upsert_meals.
+        """Insert time-keyed records, skipping existing ones. EXTERNAL_ID_KEYED_CATEGORIES go through
+        bulk_upsert_by_external_id.
 
         Returns creator id -> stored record id, for the records inserted and the ones matched on external_id.
         """
@@ -500,7 +507,7 @@ class EventRecordRepository(
                 .values(chunk)
                 .on_conflict_do_nothing(
                     index_elements=["data_source_id", "start_datetime", "end_datetime"],
-                    index_where=text(f"category <> '{EventCategory.MEAL}'"),
+                    index_where=text(TIME_KEYED_WHERE),
                 )
             )
             result = db_session.execute(stmt.returning(self.model.id))
@@ -544,12 +551,15 @@ class EventRecordRepository(
             ),
         )
 
-    def bulk_upsert_meals(
+    def bulk_upsert_by_external_id(
         self,
         db_session: DbSession,
         creators: list[EventRecordCreate],
     ) -> dict[UUID, tuple[UUID, bool]]:
-        """Insert or update meals by (data source, external_id). Returns {creator id: (record id, is_inserted)}."""
+        """Insert or update records of EXTERNAL_ID_KEYED_CATEGORIES by (data source, external_id).
+
+        Returns {creator id: (record id, is_inserted)}.
+        """
         values_by_key: dict[tuple[UUID, str], tuple[EventRecordCreate, dict]] = {}
         resolved = self._resolve_values(db_session, [c for c in creators if c.external_id])
         creators_by_id = {c.id: c for c in creators}
@@ -566,7 +576,7 @@ class EventRecordRepository(
             stmt = insert(self.model).values([values for _, values in chunk])
             stmt = stmt.on_conflict_do_update(
                 index_elements=["data_source_id", "external_id"],
-                index_where=text(f"category = '{EventCategory.MEAL}'"),
+                index_where=text(EXTERNAL_ID_KEYED_WHERE),
                 set_={
                     column: stmt.excluded[column]
                     for column in (
@@ -632,6 +642,9 @@ class EventRecordRepository(
         if query_params.workout_type:
             filters.append(EventRecord.type == query_params.workout_type)
 
+        if query_params.reproductive_health_type:
+            filters.append(EventRecord.type == query_params.reproductive_health_type)
+
         if query_params.source_name:
             filters.append(EventRecord.source_name.ilike(f"%{query_params.source_name}%"))
 
@@ -640,11 +653,22 @@ class EventRecordRepository(
 
         filters.extend(source_filter_conditions(query_params, EventRecord.data_source_id))
 
-        if query_params.start_datetime:
-            filters.append(EventRecord.start_datetime >= query_params.start_datetime)
-
-        if query_params.end_datetime:
-            filters.append(EventRecord.end_datetime < query_params.end_datetime)
+        if query_params.overlapping:
+            # An entry ending at start_datetime is outside, unless it is a single moment there
+            if query_params.start_datetime:
+                filters.append(
+                    or_(
+                        EventRecord.end_datetime > query_params.start_datetime,
+                        EventRecord.start_datetime == query_params.start_datetime,
+                    )
+                )
+            if query_params.end_datetime:
+                filters.append(EventRecord.start_datetime < query_params.end_datetime)
+        else:
+            if query_params.start_datetime:
+                filters.append(EventRecord.start_datetime >= query_params.start_datetime)
+            if query_params.end_datetime:
+                filters.append(EventRecord.end_datetime < query_params.end_datetime)
 
         if query_params.min_duration is not None:
             filters.append(EventRecord.duration_seconds >= query_params.min_duration)
@@ -1522,7 +1546,7 @@ class EventRecordRepository(
         if missing:
             pairs = sorted(missing)
             params = {"record_ids": [r for r, _ in pairs], "type_ids": [t for _, t in pairs]}
-            for row in db_session.execute(_NIGHT_FROM_SAMPLES, params):
+            for row in db_session.execute(_NIGHT_FROM_SAMPLES[series_key(db_session)], params):
                 if row.avg is not None:
                     averages[(row.record_id, row.type_id)] = float(row.avg)
 
@@ -1556,9 +1580,13 @@ class EventRecordRepository(
         - elevation_meters, distance_meters, energy_burned_kcal
         """
         local_workout_date = cast(
-            self.model.end_datetime + cast(func.coalesce(self.model.zone_offset, "+00:00"), Interval),
+            func.timezone("UTC", self.model.end_datetime)
+            + cast(func.coalesce(self.model.zone_offset, "+00:00"), Interval),
             Date,
         )
+        # The bounds as UTC calendar days, the way daily_activity cuts them. A timestamptz
+        # bound cast to Date in SQL would follow the session's timezone instead.
+        start_day, end_day = as_utc(start_date).date(), as_utc(end_date).date()
 
         results = (
             db_session.query(
@@ -1581,8 +1609,8 @@ class EventRecordRepository(
                 DataSource.user_id == user_id,
                 self.model.category == EventCategory.WORKOUT,
                 self.model.end_datetime >= start_date - timedelta(days=1),
-                local_workout_date >= cast(start_date, Date),
-                local_workout_date < cast(end_date, Date),
+                local_workout_date >= start_day,
+                local_workout_date < end_day,
             )
             .group_by(
                 local_workout_date,

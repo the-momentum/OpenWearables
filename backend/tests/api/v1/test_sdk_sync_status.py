@@ -163,6 +163,72 @@ class TestSDKSyncState:
         assert _types(body)["workout"]["historicalSyncCompleted"] is True
 
     @pytest.mark.usefixtures("stored_runs")
+    def test_reproductive_health_types_resume_from_the_least_advanced(self, client: TestClient, db: Session) -> None:
+        """The device reports flow and mucus on their own; both are held as reproductive_health."""
+        user = UserFactory()
+        run_key = _open_export(user.id, "s1", _at(30))
+        _report(
+            run_key,
+            "HKCategoryTypeIdentifierMenstrualFlow",
+            SyncStatus.SUCCESS,
+            DataTypeKind.EVENT,
+            covered=(_at(5), _at(29)),
+        )
+        _report(
+            run_key,
+            "HKCategoryTypeIdentifierCervicalMucusQuality",
+            SyncStatus.UNFINISHED,
+            DataTypeKind.EVENT,
+            covered=(_at(20), _at(30)),
+        )
+        _hold(db, user.id, _at(5), _at(30), data_type="reproductive_health", kind=DataTypeKind.EVENT)
+
+        reproductive = _types(_get(client, user.id))["reproductive_health"]
+
+        assert reproductive["historicalSyncCompleted"] is False
+        assert reproductive["exportedRange"] == {"startDate": "2026-10-20T00:00:00Z", "endDate": "2026-10-30T00:00:00Z"}
+
+    @pytest.mark.usefixtures("stored_runs")
+    def test_one_reproductive_type_done_is_not_the_whole_category(self, client: TestClient, db: Session) -> None:
+        """The app was killed mid-export: flow ended, mucus never reported, heart rate still running."""
+        user = UserFactory()
+        run_key = _open_export(user.id, "s1", _at(30))
+        _report(run_key, "HKCategoryTypeIdentifierMenstrualFlow", SyncStatus.SUCCESS, DataTypeKind.EVENT)
+        _report(run_key, "heart_rate", SyncStatus.IN_PROGRESS)
+        _hold(db, user.id, _at(5), _at(30), data_type="reproductive_health", kind=DataTypeKind.EVENT)
+
+        assert _types(_get(client, user.id))["reproductive_health"]["historicalSyncCompleted"] is False
+
+    @pytest.mark.usefixtures("stored_runs")
+    def test_a_reproductive_type_in_flight_keeps_the_export_open(self, client: TestClient, db: Session) -> None:
+        """Mucus is still uploading, with no end event yet, while everything else has finished."""
+        user = UserFactory()
+        run_key = _open_export(user.id, "s1", _at(30))
+        _report(run_key, "heart_rate", SyncStatus.SUCCESS)
+        _report(run_key, "HKCategoryTypeIdentifierMenstrualFlow", SyncStatus.SUCCESS, DataTypeKind.EVENT)
+        _report(run_key, "HKCategoryTypeIdentifierCervicalMucusQuality", SyncStatus.IN_PROGRESS, DataTypeKind.EVENT)
+        _hold(db, user.id, _at(5), _at(30), data_type="reproductive_health", kind=DataTypeKind.EVENT)
+
+        body = _get(client, user.id)
+
+        assert body["historicalSyncCompleted"] is False
+        assert _types(body)["reproductive_health"]["historicalSyncCompleted"] is False
+
+    @pytest.mark.usefixtures("stored_runs")
+    def test_reproductive_health_completes_with_its_export(self, client: TestClient, db: Session) -> None:
+        user = UserFactory()
+        run_key = _open_export(user.id, "s1", _at(30))
+        _report(run_key, "HKCategoryTypeIdentifierMenstrualFlow", SyncStatus.SUCCESS, DataTypeKind.EVENT)
+        _report(run_key, "HKCategoryTypeIdentifierCervicalMucusQuality", SyncStatus.SUCCESS, DataTypeKind.EVENT)
+        _report(run_key, "heart_rate", SyncStatus.SUCCESS)
+        _hold(db, user.id, _at(5), _at(30), data_type="reproductive_health", kind=DataTypeKind.EVENT)
+
+        body = _get(client, user.id)
+
+        assert body["historicalSyncCompleted"] is True
+        assert _types(body)["reproductive_health"]["historicalSyncCompleted"] is True
+
+    @pytest.mark.usefixtures("stored_runs")
     def test_completed_export_marks_every_held_type_done(self, client: TestClient, db: Session) -> None:
         """The device sends no end event for a type it had nothing to send, so the run decides."""
         user = UserFactory()
@@ -234,6 +300,7 @@ class TestSDKSyncState:
             {
                 "type": "heart_rate",
                 "kind": "series",
+                "sdkTypes": ["HKQuantityTypeIdentifierHeartRate"],
                 "historicalSyncCompleted": False,
                 "coveredRange": {"startDate": "2026-10-20T00:00:00Z", "endDate": "2026-10-30T18:00:00Z"},
                 "exportedRange": None,
@@ -270,6 +337,29 @@ class TestSDKSyncState:
 
         assert types["heart_rate"]["historicalSyncCompleted"] is False
         assert types["weight"]["historicalSyncCompleted"] is None
+
+    @pytest.mark.parametrize(
+        ("provider", "data_type", "kind", "sdk_types"),
+        [
+            (
+                "apple",
+                "exercise_time",
+                DataTypeKind.SERIES,
+                ["HKQuantityTypeIdentifierAppleExerciseTime", "HKQuantityTypeIdentifierAppleMoveTime"],
+            ),
+            ("apple", "sleep", DataTypeKind.EVENT, ["HKCategoryTypeIdentifierSleepAnalysis"]),
+            ("health_connect", "heart_rate", DataTypeKind.SERIES, ["HEART_RATE"]),
+            ("health_connect", "workout", DataTypeKind.EVENT, ["WORKOUT"]),
+            ("samsung", "reproductive_health", DataTypeKind.EVENT, []),
+        ],
+    )
+    def test_each_type_names_the_device_types_behind_it(
+        self, client: TestClient, db: Session, provider: str, data_type: str, kind: DataTypeKind, sdk_types: list[str]
+    ) -> None:
+        user = UserFactory()
+        _hold(db, user.id, _at(1), _at(30), data_type=data_type, kind=kind, provider=provider)
+
+        assert _types(_get(client, user.id, provider=provider))[data_type]["sdkTypes"] == sdk_types
 
     def test_provider_alias_is_normalized(self, client: TestClient, db: Session) -> None:
         user = UserFactory()

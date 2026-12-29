@@ -7,6 +7,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from app.database import DbSession
 from app.models import DataTypeCoverage
+from app.repositories.series_key import SeriesKey, series_key
 from app.schemas.data_type_coverage import CoverageSpan
 from app.schemas.sync_status import DataTypeKind
 
@@ -41,7 +42,13 @@ _REFRESH_EVENTS = text(f"""
     ), emptied AS (
         DELETE FROM data_type_coverage c USING spans s WHERE {_SAME_KEY} AND s.first_start IS NULL
     )
-    UPDATE data_type_coverage c SET coverage_start = s.first_start, coverage_end = s.last_end
+    -- Capped at now like record(); not in spans, where LEAST would turn an empty category's NULL into now().
+    -- Only removals refresh, so the end never moves forward: a record running past it would
+    -- otherwise advance syncedUntil to the moment of a deletion, past data still to come.
+    -- The start stays at or before that end, which a record starting after it would pass.
+    UPDATE data_type_coverage c
+    SET coverage_start = LEAST(s.first_start, c.coverage_end, now()),
+        coverage_end = LEAST(s.last_end, c.coverage_end, now())
     FROM spans s
     WHERE {_SAME_KEY} AND s.first_start IS NOT NULL
 """)
@@ -124,11 +131,33 @@ def _pair_spans(table: str, at: str) -> str:
     """
 
 
-_HELD_SERIES_SPANS = f"""
+def _sample_spans(key: SeriesKey) -> str:
+    """Span per (data source, series type) of the samples, for the sources in (:after, :upto]: a probe per pair."""
+    return f"""
+        SELECT ds.id AS data_source_id, t.id AS series_type_definition_id, oldest.at AS first_at, newest.at AS last_at
+        FROM data_source ds
+        JOIN "user" owner ON owner.id = ds.user_id
+        CROSS JOIN series_type_definition t
+        CROSS JOIN LATERAL (
+            SELECT s.recorded_at AS at FROM series_sample s
+            WHERE {key.of_source_and_user_sql("s", "ds", "owner")} AND {key.type_sql("s")} = t.id
+            ORDER BY s.recorded_at LIMIT 1
+        ) oldest
+        CROSS JOIN LATERAL (
+            SELECT s.recorded_at AS at FROM series_sample s
+            WHERE {key.of_source_and_user_sql("s", "ds", "owner")} AND {key.type_sql("s")} = t.id
+            ORDER BY s.recorded_at DESC LIMIT 1
+        ) newest
+        WHERE ds.id > :after AND ds.id <= :upto
+    """
+
+
+_HELD_SERIES_SPANS = {
+    key: f"""
     SELECT ds.user_id, ds.provider, std.code AS data_type, CAST(:series AS varchar) AS kind,
-           min(s.first_at) AS coverage_start, max(s.last_at) AS coverage_end
+           LEAST(min(s.first_at), now()) AS coverage_start, LEAST(max(s.last_at), now()) AS coverage_end
     FROM (
-        {_pair_spans("series_sample", "recorded_at")}
+        {_sample_spans(key)}
         UNION ALL
         {_pair_spans("data_point_series_archive", "bucket_start_at")}
     ) s
@@ -136,10 +165,13 @@ _HELD_SERIES_SPANS = f"""
     JOIN series_type_definition std ON std.id = s.series_type_definition_id
     GROUP BY ds.user_id, ds.provider, std.code
 """
+    for key in SeriesKey
+}
 
 _HELD_EVENT_SPANS = """
     SELECT ds.user_id, ds.provider, er.category AS data_type, CAST(:event AS varchar) AS kind,
-           min(er.start_datetime) AS coverage_start, max(er.end_datetime) AS coverage_end
+           LEAST(min(er.start_datetime), now()) AS coverage_start,
+           LEAST(max(er.end_datetime), now()) AS coverage_end
     FROM event_record er
     JOIN data_source ds ON ds.id = er.data_source_id
     WHERE er.data_source_id > :after AND er.data_source_id <= :upto
@@ -157,18 +189,24 @@ def _widen_with(spans: str) -> str:
         ORDER BY user_id, provider, data_type, kind
         ON CONFLICT (user_id, provider, data_type, kind) DO UPDATE SET
             coverage_start = LEAST(EXCLUDED.coverage_start, data_type_coverage.coverage_start),
-            coverage_end = GREATEST(EXCLUDED.coverage_end, data_type_coverage.coverage_end),
+            coverage_end = LEAST(GREATEST(EXCLUDED.coverage_end, data_type_coverage.coverage_end), now()),
             last_written_at = GREATEST(EXCLUDED.last_written_at, data_type_coverage.last_written_at)
     """
 
 
 _BACKFILL_WRITES = {
-    DataTypeKind.SERIES: text(_widen_with(_HELD_SERIES_SPANS)),
-    DataTypeKind.EVENT: text(_widen_with(_HELD_EVENT_SPANS)),
+    key: {
+        DataTypeKind.SERIES: text(_widen_with(_HELD_SERIES_SPANS[key])),
+        DataTypeKind.EVENT: text(_widen_with(_HELD_EVENT_SPANS)),
+    }
+    for key in SeriesKey
 }
 _BACKFILL_COUNTS = {
-    DataTypeKind.SERIES: text(f"SELECT count(*) FROM ({_HELD_SERIES_SPANS}) spans"),
-    DataTypeKind.EVENT: text(f"SELECT count(*) FROM ({_HELD_EVENT_SPANS}) spans"),
+    key: {
+        DataTypeKind.SERIES: text(f"SELECT count(*) FROM ({_HELD_SERIES_SPANS[key]}) spans"),
+        DataTypeKind.EVENT: text(f"SELECT count(*) FROM ({_HELD_EVENT_SPANS}) spans"),
+    }
+    for key in SeriesKey
 }
 
 
@@ -186,15 +224,19 @@ class DataTypeCoverageRepository:
         Ranges only ever widen, so batches of one type arriving out of order still add up
         to a single span. Runs in the caller's transaction and does not commit, so a
         rollback takes the coverage with the rows it described.
+
+        Spans end at now at the latest: a pregnancy logged up to its due date would otherwise
+        move syncedUntil past data still to come, for good.
         """
+        # In SQL: some providers pass naive datetimes, which Postgres reads as it stores them.
         rows = [
             {
                 "user_id": user_id,
                 "provider": provider,
                 "data_type": data_type,
                 "kind": kind,
-                "coverage_start": start,
-                "coverage_end": end,
+                "coverage_start": func.least(start, func.now()),
+                "coverage_end": func.least(end, func.now()),
                 "last_written_at": datetime.now(timezone.utc),
             }
             for (user_id, provider, data_type, kind), (start, end) in sorted(_merge(spans).items())
@@ -208,7 +250,10 @@ class DataTypeCoverageRepository:
                 index_elements=["user_id", "provider", "data_type", "kind"],
                 set_={
                     "coverage_start": func.least(stmt.excluded.coverage_start, DataTypeCoverage.coverage_start),
-                    "coverage_end": func.greatest(stmt.excluded.coverage_end, DataTypeCoverage.coverage_end),
+                    # Capped again: a row already held may end in the future.
+                    "coverage_end": func.least(
+                        func.greatest(stmt.excluded.coverage_end, DataTypeCoverage.coverage_end), func.now()
+                    ),
                     "last_written_at": stmt.excluded.last_written_at,
                 },
             )
@@ -286,11 +331,13 @@ class DataTypeCoverageRepository:
         ):
             params = {"after": after, "upto": sources[-1], "series": DataTypeKind.SERIES, "event": DataTypeKind.EVENT}
             db_session.execute(_LOCK_FOR_BACKFILL)
+            key = series_key(db_session)
             for kind in found:
                 if dry_run:
-                    found[kind] += db_session.execute(_BACKFILL_COUNTS[kind], params).scalar() or 0
+                    found[kind] += db_session.execute(_BACKFILL_COUNTS[key][kind], params).scalar() or 0
                 else:
-                    found[kind] += db_session.execute(_BACKFILL_WRITES[kind], params).rowcount  # ty: ignore[missing-attribute]
+                    result = db_session.execute(_BACKFILL_WRITES[key][kind], params)
+                    found[kind] += result.rowcount  # ty: ignore[missing-attribute]
             db_session.commit()
             after = sources[-1]
         return found

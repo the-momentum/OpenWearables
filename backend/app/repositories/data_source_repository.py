@@ -15,6 +15,7 @@ from app.models import DataSource, EventRecord, HealthScore, ProviderPriority
 from app.repositories.data_type_coverage_repository import data_type_coverage_repository
 from app.repositories.provider_priority_repository import ProviderPriorityRepository
 from app.repositories.repositories import CrudRepository
+from app.repositories.series_key import delete_samples_of
 from app.repositories.series_reconcile_repository import NOT_RECONCILED_SOURCE
 from app.schemas.enums import DeviceType, EventCategory, ProviderName
 from app.schemas.model_crud.activities import EventRecordCreate, TimeSeriesSampleCreate
@@ -120,7 +121,7 @@ class DataSourceRepository(
         return (query.populate_existing() if fresh else query).all()
 
     @staticmethod
-    def _lock_users(db_session: DbSession, provider: ProviderName, user_ids: set[UUID]) -> None:
+    def lock_users(db_session: DbSession, provider: ProviderName, user_ids: set[UUID]) -> None:
         """Serialize source creation per user and provider until commit, so concurrent batches see each other's rows."""
         for user_id in sorted(user_ids):
             db_session.execute(
@@ -327,7 +328,7 @@ class DataSourceRepository(
         known = self._load(db_session, provider, user_ids)
         # Inserting or stamping changes which rows a concurrent batch matches, so both run under the lock
         if any(self._match(known, identity, stamp=False) is None for identity, _ in requests):
-            self._lock_users(db_session, provider, user_ids)
+            self.lock_users(db_session, provider, user_ids)
             known = self._load(db_session, provider, user_ids, fresh=True)
         pending: list[DataSource] = []
         resolved: dict[DataSourceIdentity, DataSource] = {}
@@ -345,6 +346,8 @@ class DataSourceRepository(
             return resolved
 
         ProviderPriorityRepository(ProviderPriority).ensure_provider_exists(db_session, provider)
+        # The short id trigger locks each user's row; one order keeps concurrent batches from deadlocking
+        pending.sort(key=lambda row: row.user_id)
         values = [{field: getattr(row, field) for field in _INSERT_FIELDS} for row in pending]
         db_session.execute(insert(self.model).values(values).on_conflict_do_nothing())
         # Re-read so a row a concurrent sync inserted first is returned instead of the transient one
@@ -535,8 +538,8 @@ class DataSourceRepository(
         """Delete all of a user's data for a single provider.
 
         Deletes the user's health_score rows for the provider (some are not linked to
-        a data_source), then the data_source rows. ON DELETE CASCADE on the data_source
-        FK removes every dependent row - event_records, series_sample (+ archive),
+        a data_source), the samples, then the data_source rows. ON DELETE CASCADE on the
+        data_source FK removes every other dependent row - event_records, the sample archive,
         event/sleep/workout/menstrual details and health_scores linked via data_source
         or event_record. Returns the number of data_source rows deleted.
         """
@@ -545,6 +548,7 @@ class DataSourceRepository(
                 and_(HealthScore.user_id == user_id, HealthScore.provider == provider),
             ),
         )
+        delete_samples_of(db_session, self.model.user_id == user_id, self.model.provider == provider)
         result = cast(
             CursorResult,
             db_session.execute(
