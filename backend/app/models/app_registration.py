@@ -28,7 +28,6 @@ class AppRegistration(BaseDbModel):
     hmac_secret: Mapped[str]
     admin_email: Mapped[email]
     marketing_consent: Mapped[bool]
-    terms_version: Mapped[str_50]
     status: Mapped[str_50]
     email_verified_at: Mapped[datetime | None]
     status_checked_at: Mapped[datetime | None]

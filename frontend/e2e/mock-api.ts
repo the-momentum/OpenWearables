@@ -293,7 +293,6 @@ const server = Bun.serve({
 					status: 'pending_verification',
 					admin_email: CREDENTIALS.email,
 					marketing_consent: false,
-					terms_version: '2026-10',
 					email_verified_at: null,
 					registered_at: '2026-09-08T12:00:00Z'
 				});
@@ -304,7 +303,6 @@ const server = Bun.serve({
 				status: null,
 				admin_email: null,
 				marketing_consent: null,
-				terms_version: null,
 				email_verified_at: null,
 				registered_at: null
 			});

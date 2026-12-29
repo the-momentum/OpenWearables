@@ -17168,17 +17168,6 @@
             ],
             "title": "Marketing Consent"
           },
-          "terms_version": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Terms Version"
-          },
           "email_verified_at": {
             "anyOf": [
               {

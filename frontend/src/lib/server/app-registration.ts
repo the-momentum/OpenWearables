@@ -7,7 +7,6 @@ export type AppRegistration = {
 	status: 'pending_verification' | 'active' | 'removed' | null;
 	admin_email: string | null;
 	marketing_consent: boolean | null;
-	terms_version: string | null;
 	email_verified_at: string | null;
 	registered_at: string | null;
 };
