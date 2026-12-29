@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 from decimal import Decimal
+from typing import Any
 from unittest.mock import MagicMock
 from uuid import uuid4
 
@@ -11,9 +12,10 @@ from pytest_mock import MockerFixture
 from sqlalchemy.orm import Session
 
 from app.constants.sleep import SleepStageType
-from app.models import EventRecord, EventRecordAggregate, SeriesAggregate
+from app.models import EventRecord, EventRecordAggregate, SeriesAggregate, SeriesSample
 from app.schemas.enums import SeriesType, get_series_type_id
 from app.schemas.providers.oura.imports import OuraMetJSON
+from app.schemas.sync_status import SyncStatus
 from app.services.providers.oura.coverage import ACTIVITY_SERIES
 from app.services.providers.oura.data_247 import Oura247Data
 from app.services.providers.oura.strategy import OuraStrategy
@@ -588,3 +590,81 @@ def test_nightly_scalars_point_at_the_stored_sleep(db: Session) -> None:
     assert {row.record_id for row in rows.values()} == {sleep.id}
     assert rows[get_series_type_id(SeriesType.respiratory_rate)].avg == Decimal("14.5")
     assert rows[get_series_type_id(SeriesType.resting_heart_rate)].avg == Decimal("48")
+
+
+def test_heart_rate_sync_saves_every_chunk(db: Session, mocker: MockerFixture) -> None:
+    from tests.factories import UserFactory
+
+    data_247 = OuraStrategy().data_247
+    assert isinstance(data_247, Oura247Data)
+    user = UserFactory()
+    requests: list[dict[str, Any]] = []
+
+    def fake_request(
+        db: object,
+        user_id: object,
+        endpoint: str,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        if endpoint != "/v2/usercollection/heartrate":
+            return {"data": []}
+        assert params is not None
+        requests.append(params)
+        return {"data": [{"bpm": 61, "timestamp": params["start_datetime"]}]}
+
+    mocker.patch.object(data_247, "_make_api_request", side_effect=fake_request)
+
+    result = data_247.load_and_save_all(
+        db,
+        user.id,
+        datetime(2025, 1, 1, tzinfo=timezone.utc),
+        datetime(2025, 3, 1, tzinfo=timezone.utc),
+    )
+
+    assert [request["start_datetime"] for request in requests] == ["2025-01-01T00:00:00Z", "2025-01-31T00:00:00Z"]
+    outcome = result.outcomes["heart_rate"]
+    assert outcome.rows_written == 2
+    assert outcome.status is SyncStatus.SUCCESS
+
+
+def test_heart_rate_sync_keeps_the_earlier_chunks_when_a_later_request_fails(
+    db: Session, mocker: MockerFixture
+) -> None:
+    from tests.factories import UserFactory
+
+    data_247 = OuraStrategy().data_247
+    assert isinstance(data_247, Oura247Data)
+    user = UserFactory()
+    requests: list[dict[str, Any]] = []
+
+    def fake_request(
+        db: object,
+        user_id: object,
+        endpoint: str,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        if endpoint != "/v2/usercollection/heartrate":
+            return {"data": []}
+        assert params is not None
+        requests.append(params)
+        if len(requests) == 2:
+            raise RuntimeError("upstream 500")
+        return {"data": [{"bpm": 61, "timestamp": params["start_datetime"]}]}
+
+    mocker.patch.object(data_247, "_make_api_request", side_effect=fake_request)
+
+    result = data_247.load_and_save_all(
+        db,
+        user.id,
+        datetime(2025, 1, 1, tzinfo=timezone.utc),
+        datetime(2025, 3, 1, tzinfo=timezone.utc),
+    )
+
+    outcome = result.outcomes["heart_rate"]
+    assert len(requests) == 2
+    assert outcome.rows_written == 1
+    assert outcome.status is SyncStatus.PARTIAL
+    assert outcome.error_codes == ("RuntimeError",)
+    assert db.query(SeriesSample).count() == 1

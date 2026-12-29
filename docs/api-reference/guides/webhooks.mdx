@@ -231,7 +231,7 @@ A Garmin backfill sends no `sync.data_type.*` events. To learn that it is done, 
 
 ### Timeseries Events
 
-Fired per ingestion batch — one event per distinct `(user, provider, series_type)` combination in a sync run. Each event carries the full `samples` array, so consumers can store data directly from the webhook without issuing follow-up API calls.
+Fired per ingestion batch — one event per distinct `(user, provider, series_type)` combination in a sync run. One sync can send several batches of the same series, for example Oura heart rate is saved 30 days at a time. A window that returns no samples sends no event, and a window larger than 2 500 samples arrives as several chunk events. Each event carries the full `samples` array, so consumers can store data directly from the webhook without issuing follow-up API calls.
 
 | Event | Series types included |
 |-------|-----------------------|

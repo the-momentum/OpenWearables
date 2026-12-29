@@ -9,12 +9,14 @@ Tests cover:
 - Reading time series at raw and downsampled resolutions
 """
 
+import gc
 import importlib
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from uuid import UUID, uuid4
 
 import pytest
+from pytest_mock import MockerFixture
 from sqlalchemy.orm import Session
 
 from app.integrations import rollup_queue
@@ -79,6 +81,32 @@ class TestTimeSeriesServiceBulkCreateSamples:
         # Assert - verify samples were created
         final_count = timeseries_service.get_total_count(db)
         assert final_count == initial_count + 5
+
+    def test_bulk_create_samples_lets_go_of_the_samples_when_the_commit_fires(
+        self, db: Session, mocker: MockerFixture
+    ) -> None:
+        """The session keeps the after_commit closure, so the closure must not keep the samples it captured."""
+        user = UserFactory()
+        DataSourceFactory(source="apple", device_model="device_1")
+        mocker.patch("app.services.timeseries_service.svix_service.is_enabled", return_value=False)
+        samples = [
+            HeartRateSampleCreate(
+                user_id=user.id,
+                provider_name="apple",
+                device_model="device_1",
+                recorded_at=datetime.now(timezone.utc),
+                value=70,
+                series_type=SeriesType.heart_rate,
+            )
+        ]
+
+        timeseries_service.bulk_create_samples(db, samples)
+        db.commit()
+
+        lists_holding_the_sample = [
+            ref for ref in gc.get_referrers(samples[0]) if isinstance(ref, list) and ref is not samples
+        ]
+        assert lists_holding_the_sample == []
 
     def test_bulk_create_step_samples(self, db: Session) -> None:
         """Should bulk create step samples."""

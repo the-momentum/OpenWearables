@@ -54,6 +54,8 @@ from app.utils.structured_logging import LogContext, get_logger
 
 logger = get_logger(__name__)
 
+_HEART_RATE_CHUNK_DAYS = 30
+
 
 class Oura247Data(Base247DataTemplate):
     """Oura implementation for 247 data (sleep, readiness, activity, HR, SpO2)."""
@@ -1077,21 +1079,13 @@ class Oura247Data(Base247DataTemplate):
     ) -> list[dict[str, Any]]:
         """Fetch heart rate data from Oura API. Uses start_datetime/end_datetime (ISO 8601).
 
-        Oura limits the timerange to 30 days per request; chunk accordingly.
+        Oura limits the timerange to 30 days per request; the caller walks longer windows.
         """
-        _CHUNK_DAYS = 30  # noqa: N806
-        results: list[dict[str, Any]] = []
-        chunk_start = start_time.astimezone(timezone.utc)
-        end_utc = end_time.astimezone(timezone.utc)
-        while chunk_start < end_utc:
-            chunk_end = min(chunk_start + timedelta(days=_CHUNK_DAYS), end_utc)
-            params = {
-                "start_datetime": to_rfc3339(chunk_start),
-                "end_datetime": to_rfc3339(chunk_end),
-            }
-            results.extend(self._paginate(db, user_id, "/v2/usercollection/heartrate", params))
-            chunk_start = chunk_end
-        return results
+        params = {
+            "start_datetime": to_rfc3339(start_time),
+            "end_datetime": to_rfc3339(end_time),
+        }
+        return self._paginate(db, user_id, "/v2/usercollection/heartrate", params)
 
     def save_heart_rate_data(
         self,
@@ -1334,9 +1328,6 @@ class Oura247Data(Base247DataTemplate):
                 ),
             ),
             "spo2": lambda: self.save_spo2_data(db, user_id, self.get_spo2_data(db, user_id, start_time, end_time)),
-            "heart_rate": lambda: self.save_heart_rate_data(
-                db, user_id, self.get_heart_rate_data(db, user_id, start_time, end_time)
-            ),
             "personal_info": lambda: self.save_personal_info(db, user_id, self.get_personal_info(db, user_id)),
             "vo2_max": lambda: self.save_vo2_data(db, user_id, self.get_vo2_data(db, user_id, start_time, end_time)),
         }
@@ -1345,6 +1336,20 @@ class Oura247Data(Base247DataTemplate):
         for data_type, fn in tasks.items():
             with run.step(data_type) as step:
                 step.record(fn())
+
+        # Oura takes at most 30 days per request, and each chunk is saved before the next request goes out,
+        # so a long history is never held in memory at once.
+        run.expect("heart_rate")
+        window_start = start_time.astimezone(timezone.utc)
+        window_end = end_time.astimezone(timezone.utc)
+        while window_start < window_end:
+            chunk_end = min(window_start + timedelta(days=_HEART_RATE_CHUNK_DAYS), window_end)
+            with run.step("heart_rate", accumulate=True) as step:
+                raw = self.get_heart_rate_data(db, user_id, window_start, chunk_end)
+                step.record(self.save_heart_rate_data(db, user_id, raw))
+            if "heart_rate" in run.result.failures:
+                break  # a throttled request already waited out its retries
+            window_start = chunk_end
 
         run.log_summary()
         return run.result
