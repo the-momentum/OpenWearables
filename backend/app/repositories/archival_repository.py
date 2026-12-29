@@ -11,8 +11,9 @@ from app.models import DataPointSeriesArchive, DataSource, SeriesSample
 from app.models.archival_setting import ArchivalSetting
 from app.models.series_type_definition import SeriesTypeDefinition
 from app.repositories.aggregate_backfill_repository import SKIPPED_SOURCE
-from app.repositories.local_day import OFFSET_REACH, every_series_type_sql, sample_day_sql, utc_midnight
+from app.repositories.local_day import OFFSET_REACH, sample_day_sql, utc_midnight
 from app.repositories.repositories import timeline_key_column, utc_bucket_start
+from app.repositories.series_key import SeriesKey, series_key
 from app.schemas.enums import (
     ProviderName,
     TimelineBucket,
@@ -64,16 +65,19 @@ MAX_ROWS_PER_RUN = 500_000  # Stop after deleting this many rows per invocation
 MAX_SECONDS_PER_RUN = 120  # Stop after this many seconds per invocation
 
 # Sources holding a sample before the bound, in id order after a cursor: one index probe per source.
-_SOURCES_WITH_SAMPLES_BEFORE = text(f"""
-    SELECT ds.id FROM data_source ds
-    WHERE ds.id > :after
-        AND EXISTS (
-            SELECT 1 FROM series_sample s
-            WHERE s.data_source_id = ds.id AND {every_series_type_sql("s")} AND s.recorded_at < :before
-        )
-        AND NOT EXISTS (SELECT 1 FROM data_migration m WHERE m.name = :skipped || ds.id::text)
-    ORDER BY ds.id LIMIT :limit
-""")
+_SOURCES_WITH_SAMPLES_BEFORE = {
+    key: text(f"""
+        SELECT ds.id FROM data_source ds
+        WHERE ds.id > :after
+            AND EXISTS (
+                SELECT 1 FROM series_sample s
+                WHERE {key.of_source_sql("s", "ds")} AND {key.every_type_sql("s")} AND s.recorded_at < :before
+            )
+            AND NOT EXISTS (SELECT 1 FROM data_migration m WHERE m.name = :skipped || ds.id::text)
+        ORDER BY ds.id LIMIT :limit
+    """)
+    for key in SeriesKey
+}
 
 # The legacy archive, read by no one since the backfill copied it; its days fall under retention like the samples.
 _DELETE_ARCHIVE_BEFORE = text("""
@@ -86,14 +90,17 @@ _DELETE_ARCHIVE_BEFORE = text("""
 """)
 
 # A source's earliest sample: one index probe per series type, not a scan of its history.
-_EARLIEST_SAMPLE = text("""
-    SELECT min(first.recorded_at) FROM series_type_definition t
-    CROSS JOIN LATERAL (
-        SELECT s.recorded_at FROM series_sample s
-        WHERE s.data_source_id = :source_id AND s.series_type_definition_id = t.id
-        ORDER BY s.recorded_at LIMIT 1
-    ) first
-""")
+_EARLIEST_SAMPLE = {
+    key: text(f"""
+        SELECT min(first.recorded_at) FROM series_type_definition t
+        CROSS JOIN LATERAL (
+            SELECT s.recorded_at FROM series_sample s
+            WHERE {key.of_source_id_sql("s", ":source_id")} AND {key.type_sql("s")} = t.id
+            ORDER BY s.recorded_at LIMIT 1
+        ) first
+    """)
+    for key in SeriesKey
+}
 
 
 class BatchedRun(NamedTuple):
@@ -193,10 +200,10 @@ class DataPointSeriesArchiveRepository:
         """Up to ``limit`` data sources, in id order after ``after``, holding a sample recorded before ``before``;
         never one the backfill skipped."""
         params = {"before": before, "after": after, "limit": limit, "skipped": SKIPPED_SOURCE}
-        return list(db.execute(_SOURCES_WITH_SAMPLES_BEFORE, params).scalars())
+        return list(db.execute(_SOURCES_WITH_SAMPLES_BEFORE[series_key(db)], params).scalars())
 
     def earliest_sample(self, db: DbSession, source_id: UUID) -> datetime | None:
-        return db.execute(_EARLIEST_SAMPLE, {"source_id": source_id}).scalar()
+        return db.execute(_EARLIEST_SAMPLE[series_key(db)], {"source_id": source_id}).scalar()
 
     def delete_archive_before(self, db: DbSession, cutoff_date: date, limit: int) -> int:
         """Delete up to ``limit`` rows of the legacy archive for UTC days before ``cutoff_date``; the backfill has
@@ -206,12 +213,13 @@ class DataPointSeriesArchiveRepository:
 
     def delete_days(self, db: DbSession, source_id: UUID, days: list[date]) -> int:
         """Delete the source's samples of these consecutive local days, whole; returns the rows deleted."""
+        key = series_key(db)
         local_day = literal_column(sample_day_sql())
         return (
             db.query(SeriesSample)
             .filter(
-                SeriesSample.data_source_id == source_id,
-                text(every_series_type_sql()),
+                key.of_source_id(source_id),
+                text(key.every_type_sql("series_sample")),
                 # The UTC reach of the days, so the index bounds the scan; the local day picks within it.
                 SeriesSample.recorded_at >= utc_midnight(days[0]) - OFFSET_REACH,
                 SeriesSample.recorded_at < utc_midnight(days[-1]) + timedelta(days=1) + OFFSET_REACH,

@@ -291,7 +291,7 @@ While it runs, the `series_sample` table and the write-ahead log (WAL) grow: eve
 
 The job is done when the `data_migration` table has a row named `series_short_ids`; until then each run logs `Short id rewrite: run ended` with the rows it rewrote.
 
-After that, and at least an hour after the upgrade, a second job builds a new unique index on the short ids, without blocking syncs. The hour leaves time to replace every `celery-worker` and `app` of the earlier version: with two unique indexes, their writes can fail when two syncs store the same sample at once. It needs free disk space for the index and for sorting while it builds, and the index stays next to the existing one until a later version replaces that one. The job is done when `data_migration` has a row named `series_short_key`. If the build fails, for example on a full disk, the job removes what it built and tries again a day later.
+After that, and at least an hour after the upgrade, a second job builds a new unique index on the short ids, without blocking syncs. The hour leaves time to replace every `celery-worker` and `app` of the earlier version: with two unique indexes, their writes can fail when two syncs store the same sample at once. It needs free disk space for the index and for sorting while it builds, and the index stays next to the existing one until a later version drops that one. The job is done when `data_migration` has a row named `series_short_key`; from then on the app finds samples by the new index, without a restart. If the build fails, for example on a full disk, the job removes what it built and tries again a day later.
 
 ## Logs
 

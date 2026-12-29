@@ -9,7 +9,8 @@ from app.database import DbSession
 from app.models import DataSource, EventRecordAggregate, SeriesAggregate
 from app.repositories.aggregate_repository import AggregateRepository
 from app.repositories.data_source_repository import DataSourceRepository
-from app.repositories.local_day import OFFSET_REACH, every_series_type_sql, sample_day_sql, utc_midnight
+from app.repositories.local_day import OFFSET_REACH, sample_day_sql, utc_midnight
+from app.repositories.series_key import SeriesKey, series_key
 from app.schemas.enums import (
     AGGREGATION_METHOD_BY_TYPE,
     AggregationMethod,
@@ -32,25 +33,29 @@ _SAMPLE_DAY = sample_day_sql("s")
 
 # A month of days: the last value and the first offset are read back by their instants through the unique index,
 # as ordering every day's rows inside the aggregate (array_agg ... ORDER BY) sorts the whole range on disk.
-_DAY_STATS = text(f"""
-    WITH g AS (
-        SELECT s.series_type_definition_id, {_SAMPLE_DAY} AS day, min(s.recorded_at) AS first_at,
-            sum(s.value) AS sum, avg(s.value) AS avg, min(s.value) AS min, max(s.value) AS max,
-            max(s.recorded_at) AS last_at, count(*) AS count
-        FROM series_sample s
-        WHERE s.data_source_id = :source_id AND {every_series_type_sql("s")}
-            AND s.recorded_at >= :lo AND s.recorded_at < :hi
-            AND {_SAMPLE_DAY} = ANY(:days)
-        GROUP BY 1, 2
-    )
-    SELECT g.*,
-        coalesce((SELECT f.zone_offset FROM series_sample f WHERE f.data_source_id = :source_id
-            AND f.series_type_definition_id = g.series_type_definition_id AND f.recorded_at = g.first_at), '+00:00')
-            AS zone_offset,
-        (SELECT l.value FROM series_sample l WHERE l.data_source_id = :source_id
-            AND l.series_type_definition_id = g.series_type_definition_id AND l.recorded_at = g.last_at) AS last
-    FROM g
-""")
+_DAY_STATS = {
+    key: text(f"""
+        WITH g AS (
+            SELECT {key.type_sql("s")} AS series_type_definition_id, {_SAMPLE_DAY} AS day,
+                min(s.recorded_at) AS first_at,
+                sum(s.value) AS sum, avg(s.value) AS avg, min(s.value) AS min, max(s.value) AS max,
+                max(s.recorded_at) AS last_at, count(*) AS count
+            FROM series_sample s
+            WHERE {key.of_source_id_sql("s", ":source_id")} AND {key.every_type_sql("s")}
+                AND s.recorded_at >= :lo AND s.recorded_at < :hi
+                AND {_SAMPLE_DAY} = ANY(:days)
+            GROUP BY 1, 2
+        )
+        SELECT g.*,
+            coalesce((SELECT f.zone_offset FROM series_sample f WHERE {key.of_source_id_sql("f", ":source_id")}
+                AND {key.type_sql("f")} = g.series_type_definition_id AND f.recorded_at = g.first_at), '+00:00')
+                AS zone_offset,
+            (SELECT l.value FROM series_sample l WHERE {key.of_source_id_sql("l", ":source_id")}
+                AND {key.type_sql("l")} = g.series_type_definition_id AND l.recorded_at = g.last_at) AS last
+        FROM g
+    """)
+    for key in SeriesKey
+}
 
 # Only the rows about to be recomputed: a series whose samples are gone keeps the row it has.
 _DELETE_DAYS = text("""
@@ -74,19 +79,22 @@ _SESSIONS = text("""
 """)
 
 # One index range per session: joined plainly, a month of sessions makes the planner hash the whole sample table.
-_SESSION_STATS = text(f"""
-    SELECT er.id AS record_id, stats.*
-    FROM event_record er
-    CROSS JOIN LATERAL (
-        SELECT s.series_type_definition_id, {_STATS}
-        FROM series_sample s
-        WHERE s.data_source_id = er.data_source_id
-            AND s.recorded_at >= er.start_datetime AND s.recorded_at <= er.end_datetime
-            AND {every_series_type_sql("s")}
-        GROUP BY 1
-    ) stats
-    WHERE er.id = ANY(:record_ids)
-""")
+_SESSION_STATS = {
+    key: text(f"""
+        SELECT er.id AS record_id, stats.*
+        FROM event_record er
+        CROSS JOIN LATERAL (
+            SELECT {key.type_sql("s")} AS series_type_definition_id, {_STATS}
+            FROM series_sample s
+            WHERE {key.of_source_id_sql("s", "er.data_source_id")}
+                AND s.recorded_at >= er.start_datetime AND s.recorded_at <= er.end_datetime
+                AND {key.every_type_sql("s")}
+            GROUP BY 1
+        ) stats
+        WHERE er.id = ANY(:record_ids)
+    """)
+    for key in SeriesKey
+}
 
 _DELETE_SESSIONS = text("""
     DELETE FROM event_record_aggregate a
@@ -95,11 +103,14 @@ _DELETE_SESSIONS = text("""
         AND a.series_type_definition_id = recomputed.type_id
 """)
 
-_DAYS_BEFORE = text(f"""
-    SELECT DISTINCT {_SAMPLE_DAY} AS day FROM series_sample s
-    WHERE s.data_source_id = :source_id AND {every_series_type_sql("s")}
-        AND s.recorded_at < :hi AND {_SAMPLE_DAY} < :cutoff
-""")
+_DAYS_BEFORE = {
+    key: text(f"""
+        SELECT DISTINCT {_SAMPLE_DAY} AS day FROM series_sample s
+        WHERE {key.of_source_id_sql("s", ":source_id")} AND {key.every_type_sql("s")}
+            AND s.recorded_at < :hi AND {_SAMPLE_DAY} < :cutoff
+    """)
+    for key in SeriesKey
+}
 
 _SOURCES = text("SELECT id FROM data_source WHERE id > :after ORDER BY id LIMIT :limit")
 _SOURCES_REACHED = text("SELECT count(*) FILTER (WHERE id <= :reached), count(*) FROM data_source")
@@ -162,7 +173,9 @@ class SeriesRollupRepository:
     def days_before(self, db_session: DbSession, source_id: UUID, cutoff: date) -> list[date]:
         """Local days before ``cutoff`` on which the source still has samples."""
         hi = utc_midnight(cutoff) + OFFSET_REACH
-        rows = db_session.execute(_DAYS_BEFORE, {"source_id": source_id, "hi": hi, "cutoff": cutoff})
+        rows = db_session.execute(
+            _DAYS_BEFORE[series_key(db_session)], {"source_id": source_id, "hi": hi, "cutoff": cutoff}
+        )
         return [row.day for row in rows]
 
     def _roll_up_days(
@@ -178,7 +191,7 @@ class SeriesRollupRepository:
         params = {"source_id": source_id, "lo": lo, "hi": hi, "days": days}
         rows: dict[bool, list[dict]] = {True: [], False: []}
         recomputed: list[tuple[date, int]] = []
-        for row in db_session.execute(_DAY_STATS, params):
+        for row in db_session.execute(_DAY_STATS[series_key(db_session)], params):
             period = CalendarPeriod.of_date(row.day, row.zone_offset)
             if row.day in fresh:
                 recomputed.append((row.day, row.series_type_definition_id))
@@ -222,7 +235,7 @@ class SeriesRollupRepository:
             return
         rows: dict[bool, list[dict]] = {True: [], False: []}
         recomputed: list[tuple[UUID, int]] = []
-        for row in db_session.execute(_SESSION_STATS, {"record_ids": list(frozen_by_id)}):
+        for row in db_session.execute(_SESSION_STATS[series_key(db_session)], {"record_ids": list(frozen_by_id)}):
             if not frozen_by_id[row.record_id]:
                 recomputed.append((row.record_id, row.series_type_definition_id))
             rows[not frozen_by_id[row.record_id]].append(

@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
-from sqlalchemy import distinct, func, or_, select, update
+from sqlalchemy import ColumnElement, distinct, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.database import DbSession
@@ -14,6 +14,7 @@ from app.models import (
     User,
     UserConnection,
 )
+from app.repositories.series_key import series_key
 from app.schemas.auth import ConnectionStatus
 from app.schemas.enums import EventCategory
 
@@ -105,10 +106,10 @@ class TelemetryRepository:
         return {provider: count for provider, count in rows}
 
     def count_data_points_by_provider(self, db: DbSession) -> dict[str, int]:
-        return self._count_by_provider(db, SeriesSample)
+        return self._count_by_provider(db, SeriesSample, series_key(db).of_source_and_user())
 
     def count_events_by_provider(self, db: DbSession, category: EventCategory) -> dict[str, int]:
-        return self._count_by_provider(db, EventRecord, category=category)
+        return self._count_by_provider(db, EventRecord, EventRecord.data_source_id == DataSource.id, category=category)
 
     def get_provider_settings(self, db: DbSession) -> list[ProviderSetting]:
         return list(db.scalars(select(ProviderSetting)).all())
@@ -117,12 +118,14 @@ class TelemetryRepository:
     def _count_by_provider(
         db: DbSession,
         model: type[SeriesSample] | type[EventRecord],
+        of_source: ColumnElement[bool],
         category: str | None = None,
     ) -> dict[str, int]:
         query = (
             select(DataSource.provider, func.count())
-            .select_from(model)
-            .join(DataSource, model.data_source_id == DataSource.id)
+            .select_from(DataSource)
+            .join(User, User.id == DataSource.user_id)
+            .join(model, of_source)
             .where(DataSource.user_id.not_in(_SEED_USER_IDS))
             .group_by(DataSource.provider)
         )
