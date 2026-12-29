@@ -1,7 +1,7 @@
 """symptom and health event details
 
 Revision ID: 8c4e1f7b2a95
-Revises: d3a81f5c7e24
+Revises: 3f9a6c21d8b4
 
 Symptoms and health events from the mobile SDKs are event records keyed by their external id,
 like reproductive health entries: several symptoms logged for one day share their interval.
@@ -15,7 +15,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "8c4e1f7b2a95"
-down_revision: Union[str, None] = "d3a81f5c7e24"
+down_revision: Union[str, None] = "3f9a6c21d8b4"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
