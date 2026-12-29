@@ -16,6 +16,7 @@ from uuid import uuid4
 
 import factory
 from factory import LazyAttribute, LazyFunction, Sequence
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.constants.series_types.workout_detail_stats import WORKOUT_DETAIL_STATS
@@ -419,8 +420,10 @@ class DataPointSeriesFactory(BaseFactory):
             # Use the pre-seeded heart_rate series type
             series_type = SeriesTypeDefinitionFactory.get_or_create_heart_rate()
 
-        kwargs["data_source_id"] = data_source.id
-        kwargs["series_type_definition_id"] = series_type.id
+        owner = select(User.short_id).where(User.id == data_source.user_id)
+        kwargs["user_short_id"] = get_factory_session().scalar(owner)
+        kwargs["source_short_id"] = data_source.short_id
+        kwargs["type_short_id"] = series_type.id
 
         # Convert value to Decimal if needed
         if "value" in kwargs and not isinstance(kwargs["value"], Decimal):

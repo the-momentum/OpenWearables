@@ -27,9 +27,15 @@ from app.repositories.series_short_id_repository import (
 from app.schemas.enums import SeriesType, get_series_type_id
 from app.schemas.model_crud.activities import TimeSeriesSampleCreate
 from tests.factories import UserFactory
+from tests.utils.series_table import SeriesTable, turn_back
 
 START = datetime(2099, 1, 1, tzinfo=timezone.utc)
 STEPS = get_series_type_id(SeriesType.steps)
+
+
+@pytest.fixture(autouse=True)
+def old_table(db: Session) -> None:
+    turn_back(db, SeriesTable.LONG)
 
 
 @pytest.fixture(autouse=True)

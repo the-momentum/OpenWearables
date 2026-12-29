@@ -32,13 +32,15 @@ from app.database import BaseDbModel, _get_db_dependency
 from app.integrations.redis_client import get_redis_client
 from app.main import api, celery_app
 from app.models import SeriesTypeDefinition
+from app.repositories.series_short_key_repository import SHORT_KEY_READY
 from app.schemas.enums import SERIES_TYPE_DEFINITIONS
 from app.utils import token_encryption
 from app.utils.structured_logging import strict_attributes
 from tests import factories
 from tests.utils import RecordingRouter
 from tests.utils.aws import mock_s3_client
-from tests.utils.migrations import SHORT_ID_MIGRATIONS, load_migration
+from tests.utils.migrations import create_triggers
+from tests.utils.series_table import SeriesTable, turn_back
 
 # An unserializable or clashing log attribute fails the test instead of being printed with str().
 strict_attributes(True)
@@ -131,11 +133,14 @@ def engine(_postgres_url: str) -> Any:
         max_overflow=10,
     )
     BaseDbModel.metadata.create_all(bind=test_engine)
-    # Built from the models, so the short id triggers come from their migrations
     with test_engine.begin() as connection:
-        for migration in SHORT_ID_MIGRATIONS:
-            for statement in load_migration(migration).SHORT_ID_SQL:
-                connection.exec_driver_sql(statement)
+        create_triggers(connection)
+        connection.execute(
+            text("INSERT INTO data_migration (name, created_at) VALUES (:name, now())"), {"name": SHORT_KEY_READY}
+        )
+    # SERIES_TABLE=LONG or BOTH runs the tests on series_sample as it is before the old columns are dropped
+    with test_engine.connect() as connection:
+        turn_back(connection, SeriesTable[os.environ.get("SERIES_TABLE", "SHORT")])
 
     # Seed series type definitions (these need to exist for foreign key constraints)
     with Session(bind=test_engine) as session:
@@ -155,6 +160,9 @@ def engine(_postgres_url: str) -> Any:
         session.commit()
 
     yield test_engine
+    # First: with the old columns it has foreign keys the models don't know of
+    with test_engine.begin() as connection:
+        connection.execute(text("DROP TABLE series_sample"))
     BaseDbModel.metadata.drop_all(bind=test_engine)
 
 

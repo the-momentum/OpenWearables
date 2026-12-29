@@ -14,7 +14,13 @@ from app.database import DbSession
 from app.integrations import rollup_queue
 from app.models import DataSource, SeriesAggregate, SeriesSample
 from app.repositories import ArchivalSettingRepository, DataPointSeriesRepository, DataSourceRepository
-from app.repositories.data_point_series_repository import AggregatedSample, Coverage, StoredWindow, WriteCounts
+from app.repositories.data_point_series_repository import (
+    AggregatedSample,
+    Coverage,
+    StoredSample,
+    StoredWindow,
+    WriteCounts,
+)
 from app.repositories.repositories import SourceRanking
 from app.repositories.series_aggregate_repository import SampleDay, SeriesAggregateRepository, StaleDays
 from app.repositories.series_reconcile_repository import RECONCILED_SERIES, SeriesReconcileRepository
@@ -175,8 +181,8 @@ _NO_START, _NO_END = date(1900, 1, 1), date(9000, 1, 1)
 _PERIOD_ROWS_PER_PAGE = 5000
 
 
-def _sample_cursor(sample: SeriesSample, direction: str) -> str:
-    return encode_sample_cursor(sample.recorded_at, sample.data_source_id, sample.series_type_definition_id, direction)
+def _sample_cursor(sample: StoredSample, direction: str) -> str:
+    return encode_sample_cursor(sample.recorded_at, sample.data_source.id, sample.series_type_definition_id, direction)
 
 
 def _clamp(at: datetime | None, first: date, last: date) -> datetime | None:
@@ -774,10 +780,10 @@ class TimeSeriesService(
 
         if samples:
             if has_more:
-                next_cursor = _sample_cursor(samples[-1][0], "next")
+                next_cursor = _sample_cursor(samples[-1], "next")
             # A backward page has an earlier page only when more remain; a forward page after a cursor always has one.
             if params.cursor and (has_more or not is_backward):
-                previous_cursor = _sample_cursor(samples[0][0], "prev")
+                previous_cursor = _sample_cursor(samples[0], "prev")
 
         data = [
             _to_sample(
@@ -786,10 +792,10 @@ class TimeSeriesService(
                 sample.series_type_definition_id,
                 sample.value,
                 None,
-                data_source,
+                sample.data_source,
                 window_seconds=sample.window_seconds,
             )
-            for sample, data_source in samples
+            for sample in samples
         ]
 
         return _page(data, params, has_more, next_cursor, previous_cursor, total_count)

@@ -13,7 +13,7 @@ from decimal import Decimal
 from uuid import UUID
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.models import DataSource, SeriesSample, SeriesTypeDefinition, User
@@ -37,137 +37,6 @@ class TestDataPointSeriesRepository:
     def series_repo(self) -> DataPointSeriesRepository:
         """Create DataPointSeriesRepository instance."""
         return DataPointSeriesRepository(SeriesSample)
-
-    def test_create_with_existing_mapping(self, db: Session, series_repo: DataPointSeriesRepository) -> None:
-        """Test creating a data point with an existing external mapping."""
-        # Arrange
-        user = UserFactory()
-        mapping = DataSourceFactory(user=user, source="apple", device_model="watch123")
-        now = datetime.now(timezone.utc)
-
-        sample_data = TimeSeriesSampleCreate(
-            user_id=user.id,
-            source="apple",
-            device_model="watch123",
-            data_source_id=mapping.id,
-            recorded_at=now,
-            value=72.5,
-            series_type=SeriesType.heart_rate,
-        )
-
-        # Act
-        result = series_repo.create(db, sample_data)
-
-        # Assert
-        assert result.data_source_id == mapping.id
-        assert result.recorded_at == now
-        assert result.value == Decimal("72.5")
-        # series_type_definition_id should be set from series_type
-        assert result.series_type_definition_id is not None
-
-        # Verify in database
-        db.expire_all()
-        db_sample = db.get(SeriesSample, (result.data_source_id, result.series_type_definition_id, now))
-        assert db_sample is not None
-
-    def test_create_auto_creates_mapping(self, db: Session, series_repo: DataPointSeriesRepository) -> None:
-        """Test that create automatically creates a mapping if it doesn't exist."""
-        # Arrange
-        user = UserFactory()
-        now = datetime.now(timezone.utc)
-
-        sample_data = TimeSeriesSampleCreate(
-            user_id=user.id,
-            source="garmin",
-            device_model="device456",
-            data_source_id=None,
-            recorded_at=now,
-            value=150,
-            series_type=SeriesType.heart_rate,
-        )
-
-        # Act
-        result = series_repo.create(db, sample_data)
-
-        # Assert
-        assert result.data_source_id is not None
-        # Verify data source was created
-        from app.repositories.data_source_repository import DataSourceRepository
-
-        data_source_repo = DataSourceRepository(DataSource)
-        data_source = data_source_repo.get(db, result.data_source_id)
-        assert data_source is not None
-        assert data_source.user_id == user.id
-        assert data_source.source == "garmin"
-        assert data_source.device_model == "device456"
-
-    def test_create_sets_series_type_definition_id(self, db: Session, series_repo: DataPointSeriesRepository) -> None:
-        """Test that series_type_definition_id is correctly set from series_type enum."""
-        # Arrange
-        user = UserFactory()
-        mapping = DataSourceFactory(user=user)
-
-        sample_data = TimeSeriesSampleCreate(
-            user_id=user.id,
-            source="apple",
-            device_model="device1",
-            data_source_id=mapping.id,
-            recorded_at=datetime.now(timezone.utc),
-            value=10000,
-            series_type=SeriesType.steps,
-        )
-
-        # Act
-        result = series_repo.create(db, sample_data)
-
-        # Assert
-        assert result.series_type_definition_id is not None
-        # Verify it's different from heart_rate
-        from app.schemas.enums import get_series_type_id
-
-        expected_id = get_series_type_id(SeriesType.steps)
-        assert result.series_type_definition_id == expected_id
-
-    def test_create_duplicate_raises_integrity_error(self, db: Session, series_repo: DataPointSeriesRepository) -> None:
-        """Test that creating duplicate data points returns the existing record instead of raising error."""
-        # Arrange
-        user = UserFactory()
-        mapping = DataSourceFactory(user=user, source="apple", device_model="watch123")
-        recorded_time = datetime.now(timezone.utc)
-
-        # Create first sample
-        first_sample = TimeSeriesSampleCreate(
-            user_id=user.id,
-            source="apple",
-            device_model="watch123",
-            data_source_id=mapping.id,
-            recorded_at=recorded_time,
-            value=72.5,
-            series_type=SeriesType.heart_rate,
-        )
-        result1 = series_repo.create(db, first_sample)
-        first_key = (result1.data_source_id, result1.series_type_definition_id, result1.recorded_at)
-
-        # Create duplicate sample with same mapping, series_type, and recorded_at
-        duplicate_sample = TimeSeriesSampleCreate(
-            user_id=user.id,
-            source="apple",
-            device_model="watch123",
-            data_source_id=mapping.id,
-            recorded_at=recorded_time,  # Same timestamp
-            value=75.0,  # Different value
-            series_type=SeriesType.heart_rate,  # Same series type
-        )
-
-        # Act - Should return existing record, not raise error
-        result2 = series_repo.create(db, duplicate_sample)
-
-        # Assert - Should return the first record, not create a new one
-        assert result2 is not None
-        assert (result2.data_source_id, result2.series_type_definition_id, result2.recorded_at) == first_key
-        assert result2.value == Decimal("72.5")  # Original value, not the duplicate's value
-        assert result2.data_source_id == mapping.id
-        assert result2.recorded_at == recorded_time
 
     def test_get_samples_requires_device_filter(self, db: Session, series_repo: DataPointSeriesRepository) -> None:
         """Test that get_samples requires at least device_id or data_source_id."""
@@ -202,7 +71,7 @@ class TestDataPointSeriesRepository:
                 value=70 + i,
                 series_type=SeriesType.heart_rate,
             )
-            series_repo.create(db, sample)
+            series_repo.bulk_create(db, [sample])
 
         # Create sample for device2
         sample = TimeSeriesSampleCreate(
@@ -214,7 +83,7 @@ class TestDataPointSeriesRepository:
             value=80,
             series_type=SeriesType.heart_rate,
         )
-        series_repo.create(db, sample)
+        series_repo.bulk_create(db, [sample])
 
         query_params = TimeSeriesQueryParams(device_model="device1")
 
@@ -224,8 +93,8 @@ class TestDataPointSeriesRepository:
         # Assert
         assert len(results) == 3
         assert total_count == 3
-        for _, data_source in results:
-            assert data_source.device_model == "device1"
+        for sample in results:
+            assert sample.data_source.device_model == "device1"
 
     def test_get_samples_by_data_source_id(self, db: Session, series_repo: DataPointSeriesRepository) -> None:
         """Test getting samples filtered by external mapping ID."""
@@ -245,7 +114,7 @@ class TestDataPointSeriesRepository:
                 value=70 + i,
                 series_type=SeriesType.heart_rate,
             )
-            series_repo.create(db, sample)
+            series_repo.bulk_create(db, [sample])
 
         query_params = TimeSeriesQueryParams(data_source_id=mapping.id)
 
@@ -255,8 +124,8 @@ class TestDataPointSeriesRepository:
         # Assert
         assert len(results) == 3
         assert total_count == 3
-        for sample, _ in results:
-            assert sample.data_source_id == mapping.id
+        for sample in results:
+            assert sample.data_source.id == mapping.id
 
     def test_get_samples_by_series_type(self, db: Session, series_repo: DataPointSeriesRepository) -> None:
         """Test that get_samples only returns samples of the specified series type."""
@@ -276,7 +145,7 @@ class TestDataPointSeriesRepository:
                 value=70 + i,
                 series_type=SeriesType.heart_rate,
             )
-            series_repo.create(db, sample)
+            series_repo.bulk_create(db, [sample])
 
         # Create steps sample
         sample = TimeSeriesSampleCreate(
@@ -288,7 +157,7 @@ class TestDataPointSeriesRepository:
             value=10000,
             series_type=SeriesType.steps,
         )
-        series_repo.create(db, sample)
+        series_repo.bulk_create(db, [sample])
 
         query_params = TimeSeriesQueryParams(device_model="device1")
 
@@ -301,7 +170,7 @@ class TestDataPointSeriesRepository:
         from app.schemas.enums import get_series_type_id
 
         expected_type_id = get_series_type_id(SeriesType.heart_rate)
-        for sample, _ in results:
+        for sample in results:
             assert sample.series_type_definition_id == expected_type_id
 
     def test_get_samples_by_date_range(self, db: Session, series_repo: DataPointSeriesRepository) -> None:
@@ -328,7 +197,7 @@ class TestDataPointSeriesRepository:
                 value=72,
                 series_type=SeriesType.heart_rate,
             )
-            series_repo.create(db, sample)
+            series_repo.bulk_create(db, [sample])
 
         # Query with half-open interval [yesterday, now + 1s) to include both yesterday and now
         end_datetime = now + timedelta(seconds=1)
@@ -344,7 +213,7 @@ class TestDataPointSeriesRepository:
         # Assert - should get yesterday and now (2 samples), excluding two_days_ago
         assert len(results) == 2
         assert total_count == 2
-        for sample, _ in results:
+        for sample in results:
             assert sample.recorded_at >= yesterday
             assert sample.recorded_at < end_datetime
 
@@ -367,7 +236,7 @@ class TestDataPointSeriesRepository:
             value=72,
             series_type=SeriesType.heart_rate,
         )
-        series_repo.create(db, sample1)
+        series_repo.bulk_create(db, [sample1])
 
         sample2 = TimeSeriesSampleCreate(
             user_id=user.id,
@@ -378,7 +247,7 @@ class TestDataPointSeriesRepository:
             value=75,
             series_type=SeriesType.heart_rate,
         )
-        series_repo.create(db, sample2)
+        series_repo.bulk_create(db, [sample2])
 
         query_params = TimeSeriesQueryParams(device_model="device1", source="apple")
 
@@ -388,7 +257,7 @@ class TestDataPointSeriesRepository:
         # Assert
         assert len(results) == 1
         assert total_count == 1
-        _, data_source = results[0]
+        data_source = results[0].data_source
         assert data_source.source == "apple"
 
     def test_get_samples_ordered_by_recorded_at_asc(self, db: Session, series_repo: DataPointSeriesRepository) -> None:
@@ -410,7 +279,7 @@ class TestDataPointSeriesRepository:
                 value=72,
                 series_type=SeriesType.heart_rate,
             )
-            series_repo.create(db, sample)
+            series_repo.bulk_create(db, [sample])
 
         query_params = TimeSeriesQueryParams(device_model="device1")
 
@@ -422,7 +291,7 @@ class TestDataPointSeriesRepository:
         assert total_count >= 3
         # Should be ordered oldest first (ascending)
         for i in range(len(results) - 1):
-            assert results[i][0].recorded_at <= results[i + 1][0].recorded_at
+            assert results[i].recorded_at <= results[i + 1].recorded_at
 
     def test_get_samples_limit_1000(self, db: Session, series_repo: DataPointSeriesRepository) -> None:
         """Test that get_samples is limited to 1000 records."""
@@ -459,7 +328,7 @@ class TestDataPointSeriesRepository:
                 value=70 + i,
                 series_type=SeriesType.heart_rate,
             )
-            series_repo.create(db, sample)
+            series_repo.bulk_create(db, [sample])
 
         # Act
         result = series_repo.get_total_count(db)
@@ -488,7 +357,7 @@ class TestDataPointSeriesRepository:
                 value=72,
                 series_type=SeriesType.heart_rate,
             )
-            series_repo.create(db, sample)
+            series_repo.bulk_create(db, [sample])
 
         # Act - Count samples from yesterday to now (exclusive)
         result = series_repo.get_count_in_range(db, yesterday, now)
@@ -524,7 +393,7 @@ class TestDataPointSeriesRepository:
                     value=72,
                     series_type=SeriesType.heart_rate,
                 )
-                series_repo.create(db, sample)
+                series_repo.bulk_create(db, [sample])
 
         # Act
         tomorrow = now + timedelta(days=1)
@@ -565,7 +434,7 @@ class TestDataPointSeriesRepository:
                 value=72,
                 series_type=SeriesType.heart_rate,
             )
-            series_repo.create(db, sample)
+            series_repo.bulk_create(db, [sample])
 
         # Create samples for Garmin
         for i in range(2):
@@ -578,7 +447,7 @@ class TestDataPointSeriesRepository:
                 value=75,
                 series_type=SeriesType.heart_rate,
             )
-            series_repo.create(db, sample)
+            series_repo.bulk_create(db, [sample])
 
         # Act
         results = series_repo.get_count_by_source(db)
@@ -609,7 +478,7 @@ class TestDataPointSeriesRepository:
                 value=72,
                 series_type=SeriesType.heart_rate,
             )
-            series_repo.create(db, sample)
+            series_repo.bulk_create(db, [sample])
 
         # Create sample for user2
         sample = TimeSeriesSampleCreate(
@@ -621,7 +490,7 @@ class TestDataPointSeriesRepository:
             value=75,
             series_type=SeriesType.heart_rate,
         )
-        series_repo.create(db, sample)
+        series_repo.bulk_create(db, [sample])
 
         query_params = TimeSeriesQueryParams(device_model="device1")
 
@@ -631,7 +500,7 @@ class TestDataPointSeriesRepository:
         # Assert
         assert len(results) == 2
         assert total_count == 2
-        for _, data_source in results:
+        for data_source in (sample.data_source for sample in results):
             assert data_source.user_id == user1.id
 
     def test_bulk_create_reports_inserted_then_updated(
@@ -826,7 +695,7 @@ class TestDataPointSeriesRepository:
 
         # Assert
         stored = dict(
-            db.query(SeriesSample.series_type_definition_id, SeriesSample.value).filter(
+            db.query(SeriesSample.type_short_id, SeriesSample.value).filter(
                 SeriesSample.recorded_at.in_({s.recorded_at for s in samples})
             )
         )
@@ -971,8 +840,9 @@ class TestHasSamplesInRange:
     def _sample(self, db: Session, source: DataSource, series_type: SeriesType, at: datetime) -> None:
         db.add(
             SeriesSample(
-                data_source_id=source.id,
-                series_type_definition_id=get_series_type_id(series_type),
+                user_short_id=db.scalar(select(User.short_id).where(User.id == source.user_id)),
+                source_short_id=source.short_id,
+                type_short_id=get_series_type_id(series_type),
                 recorded_at=at,
                 value=Decimal(1),
             )

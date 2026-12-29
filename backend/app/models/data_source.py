@@ -9,7 +9,6 @@ from app.mappings import FKUser, FKUserConnection, OneToMany, PrimaryKey, short_
 from app.schemas.enums import ProviderName
 
 if TYPE_CHECKING:
-    from app.models.series_sample import SeriesSample
     from app.models.event_record import EventRecord
 
 
@@ -77,4 +76,3 @@ class DataSource(BaseDbModel):
     device_manufacturer: Mapped[str_100 | None]
 
     event_records: Mapped[OneToMany["EventRecord"]]
-    data_points: Mapped[OneToMany["SeriesSample"]]

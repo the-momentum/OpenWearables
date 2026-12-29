@@ -792,6 +792,8 @@ class TestDeleteProviderDataEndpoint:
         UserConnectionFactory(user=user, provider="apple", status=ConnectionStatus.ACTIVE)
         ds = self._seed_provider_data(user, "apple")
         ds_id = ds.id
+        samples = db.query(SeriesSample).filter_by(user_short_id=user.short_id, source_short_id=ds.short_id)
+        assert samples.count() == 1
         api_key = ApiKeyFactory()
         headers = api_key_headers(api_key.plain_key)
 
@@ -804,7 +806,7 @@ class TestDeleteProviderDataEndpoint:
         assert db.query(DataSource).filter_by(user_id=user.id, provider="apple").count() == 0
         assert db.query(EventRecord).filter_by(data_source_id=ds_id).count() == 0
         assert db.query(WorkoutDetails).count() == 0
-        assert db.query(SeriesSample).filter_by(data_source_id=ds_id).count() == 0
+        assert samples.count() == 0
         assert db.query(HealthScore).filter_by(user_id=user.id, provider="apple").count() == 0
         conn = db.query(UserConnection).filter_by(user_id=user.id, provider="apple").one()
         assert conn.status == ConnectionStatus.REVOKED

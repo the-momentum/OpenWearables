@@ -22,6 +22,7 @@ from app.models import (
 )
 from app.repositories import AggregateRepository
 from app.repositories.data_type_coverage_repository import data_type_coverage_repository
+from app.repositories.series_key import SeriesKey
 from app.schemas.data_type_coverage import CoverageSpan
 from app.schemas.enums import ComputedBy, PeriodKind, ProviderName, SeriesType, get_series_type_id
 from app.schemas.model_crud.activities import CalendarPeriod
@@ -40,6 +41,7 @@ from tests.factories import (
     UserFactory,
     WorkoutDetailsFactory,
 )
+from tests.utils.series_table import source_ids
 
 _SCRIPT_PATH = Path(__file__).resolve().parents[2] / "scripts" / "data_migrations" / "merge_duplicate_data_sources.py"
 START = datetime(2026, 9, 1, 7, tzinfo=timezone.utc)
@@ -321,7 +323,7 @@ class TestMergeDuplicateDataSources:
 
         assert result["merged_sources"] == 1
         assert db.query(DataSource).filter(DataSource.id == platform_id).one_or_none() is None
-        assert db.query(SeriesSample).filter(SeriesSample.data_source_id == target.id).count() == 5
+        assert db.query(SeriesSample).filter(SeriesKey.SHORT.of_source_id(target.id)).count() == 5
 
     def _day_row(self, source: DataSource, day: datetime, **stats: object) -> dict:
         period = CalendarPeriod.of_date(day.date())
@@ -371,7 +373,7 @@ class TestMergeDuplicateDataSources:
 
         # The samples' batches were committed before the step failed; their days need the rollup regardless.
         assert result["failed"] == 1
-        assert db.query(SeriesSample).one().data_source_id == target.id
+        assert source_ids(db) == [target.id]
         assert (target.id, START.date()) in pop_dirty_days(100)
 
     def test_a_dropped_events_session_values_move_to_the_kept_copy(self, db: Session) -> None:
@@ -427,7 +429,7 @@ class TestMergeDuplicateDataSources:
         merge_duplicate_data_sources(db, dry_run=False)
         db.expire_all()
 
-        assert db.query(SeriesSample).filter(SeriesSample.data_source_id == target.id).count() == 6
+        assert db.query(SeriesSample).filter(SeriesKey.SHORT.of_source_id(target.id)).count() == 6
 
     def test_duplicate_events_are_removed_in_batches(self, db: Session, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(merge_module, "_BATCH_SIZE", 2)

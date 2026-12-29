@@ -14,6 +14,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.models import DataSource, EventRecord, SeriesAggregate, SeriesSample, SeriesTypeDefinition, SleepDetails
+from app.repositories.series_key import SeriesKey
 from app.schemas.enums.series_types import SeriesType
 from app.services.providers.factory import ProviderFactory
 from app.services.providers.ultrahuman.data_247 import Ultrahuman247Data
@@ -315,7 +316,7 @@ class TestUltrahumanActivitySamplesIntegration:
 
             samples = (
                 db.query(SeriesSample)
-                .join(DataSource)
+                .join(DataSource, SeriesKey.SHORT.of_source())
                 .filter(
                     DataSource.user_id == user.id,
                     DataSource.provider == "ultrahuman",
@@ -328,9 +329,9 @@ class TestUltrahumanActivitySamplesIntegration:
             # Collect series type codes present in synced samples
             type_id_to_code = {}
             for sample in samples:
-                if sample.series_type_definition_id not in type_id_to_code:
-                    std = db.query(SeriesTypeDefinition).get(sample.series_type_definition_id)
-                    type_id_to_code[sample.series_type_definition_id] = std.code if std else None
+                if sample.type_short_id not in type_id_to_code:
+                    std = db.query(SeriesTypeDefinition).get(sample.type_short_id)
+                    type_id_to_code[sample.type_short_id] = std.code if std else None
 
             synced_codes = set(type_id_to_code.values())
             expected_codes = {"heart_rate", "heart_rate_variability_rmssd", "skin_temperature", "steps"}
@@ -539,8 +540,8 @@ class TestUltrahumanActivitySamplesIntegration:
 
         samples = (
             db.query(SeriesSample)
-            .join(DataSource)
-            .join(SeriesTypeDefinition, SeriesSample.series_type_definition_id == SeriesTypeDefinition.id)
+            .join(DataSource, SeriesKey.SHORT.of_source())
+            .join(SeriesTypeDefinition, SeriesSample.type_short_id == SeriesTypeDefinition.id)
             .filter(
                 DataSource.user_id == user.id,
                 SeriesTypeDefinition.code == SeriesType.heart_rate.value,
@@ -578,8 +579,8 @@ class TestUltrahumanActivitySamplesIntegration:
 
         samples = (
             db.query(SeriesSample)
-            .join(DataSource)
-            .join(SeriesTypeDefinition, SeriesSample.series_type_definition_id == SeriesTypeDefinition.id)
+            .join(DataSource, SeriesKey.SHORT.of_source())
+            .join(SeriesTypeDefinition, SeriesSample.type_short_id == SeriesTypeDefinition.id)
             .filter(
                 DataSource.user_id == user.id,
                 SeriesTypeDefinition.code == SeriesType.skin_temperature.value,
@@ -615,7 +616,12 @@ class TestUltrahumanActivitySamplesIntegration:
             provider_impl.load_and_save_all(db, user.id, start_time=start_time, end_time=end_time)
             db.commit()
 
-        samples = db.query(SeriesSample).join(DataSource).filter(DataSource.user_id == user.id).all()
+        samples = (
+            db.query(SeriesSample)
+            .join(DataSource, SeriesKey.SHORT.of_source())
+            .filter(DataSource.user_id == user.id)
+            .all()
+        )
 
         assert len(samples) > 0, "No activity samples found"
         for sample in samples:
@@ -687,7 +693,12 @@ class TestUltrahumanAPIEndpoints:
             assert results.outcomes["activity_samples"].rows_written > 0, (
                 "Fixture has activity data, expected synced samples"
             )
-            samples = db.query(SeriesSample).join(DataSource).filter(DataSource.user_id == user.id).all()
+            samples = (
+                db.query(SeriesSample)
+                .join(DataSource, SeriesKey.SHORT.of_source())
+                .filter(DataSource.user_id == user.id)
+                .all()
+            )
 
             assert len(samples) > 0, "Should have activity samples after sync"
 
@@ -909,7 +920,7 @@ class TestUltrahumanSyncCountContract:
         def _sample_rows() -> int:
             return (
                 db.query(SeriesSample)
-                .join(DataSource)
+                .join(DataSource, SeriesKey.SHORT.of_source())
                 .filter(DataSource.user_id == user.id, DataSource.provider == "ultrahuman")
                 .count()
             )

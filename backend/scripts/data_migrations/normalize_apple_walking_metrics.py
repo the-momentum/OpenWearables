@@ -24,6 +24,7 @@ import argparse
 from sqlalchemy import TextClause, text
 
 from app.database import SessionLocal
+from app.repositories.series_key import SeriesKey, series_key
 
 # (series_type_code, value_filter, description)
 # value_filter keeps the UPDATE idempotent once the ingestion fix is live:
@@ -37,24 +38,24 @@ MIGRATIONS = [
 ]
 
 
-def _count_query(value_filter: str) -> TextClause:
+def _count_query(key: SeriesKey, value_filter: str) -> TextClause:
     return text(f"""
         SELECT COUNT(*)
         FROM series_sample dps
-        JOIN series_type_definition std ON std.id = dps.series_type_definition_id
-        JOIN data_source ds ON ds.id = dps.data_source_id
+        JOIN series_type_definition std ON std.id = {key.type_sql("dps")}
+        JOIN data_source ds ON {key.of_source_sql("dps", "ds")}
         WHERE std.code = :code
           AND ds.provider = 'apple'
           AND {value_filter}
     """)  # noqa: S608
 
 
-def _sample_query(value_filter: str) -> TextClause:
+def _sample_query(key: SeriesKey, value_filter: str) -> TextClause:
     return text(f"""
-        SELECT dps.data_source_id, dps.value, dps.value * 100 AS corrected, ds.provider, dps.recorded_at
+        SELECT ds.id AS data_source_id, dps.value, dps.value * 100 AS corrected, ds.provider, dps.recorded_at
         FROM series_sample dps
-        JOIN series_type_definition std ON std.id = dps.series_type_definition_id
-        JOIN data_source ds ON ds.id = dps.data_source_id
+        JOIN series_type_definition std ON std.id = {key.type_sql("dps")}
+        JOIN data_source ds ON {key.of_source_sql("dps", "ds")}
         WHERE std.code = :code
           AND ds.provider = 'apple'
           AND {value_filter}
@@ -63,13 +64,13 @@ def _sample_query(value_filter: str) -> TextClause:
     """)  # noqa: S608
 
 
-def _update_query(value_filter: str) -> TextClause:
+def _update_query(key: SeriesKey, value_filter: str) -> TextClause:
     return text(f"""
         UPDATE series_sample dps
         SET value = dps.value * 100
         FROM series_type_definition std, data_source ds
-        WHERE std.id = dps.series_type_definition_id
-          AND ds.id = dps.data_source_id
+        WHERE std.id = {key.type_sql("dps")}
+          AND {key.of_source_sql("dps", "ds")}
           AND std.code = :code
           AND ds.provider = 'apple'
           AND {value_filter}
@@ -78,10 +79,11 @@ def _update_query(value_filter: str) -> TextClause:
 
 def main(dry_run: bool) -> None:
     with SessionLocal() as db:
+        key = series_key(db)
         any_affected = False
 
         for code, value_filter, description in MIGRATIONS:
-            count = db.execute(_count_query(value_filter), {"code": code}).scalar()
+            count = db.execute(_count_query(key, value_filter), {"code": code}).scalar()
             if count == 0:
                 print(f"{code}: no affected rows — skipping.")
                 continue
@@ -89,7 +91,7 @@ def main(dry_run: bool) -> None:
             any_affected = True
             print(f"\n{code} ({description}): {count} row(s) to fix")
 
-            rows = db.execute(_sample_query(value_filter), {"code": code}).fetchall()
+            rows = db.execute(_sample_query(key, value_filter), {"code": code}).fetchall()
             print(f"  {'Source':<38} {'Provider':<12} {'Current':>10} {'Corrected':>10}  Recorded at")
             print("  " + "-" * 90)
             for row in rows:
@@ -101,7 +103,7 @@ def main(dry_run: bool) -> None:
                 print(f"  ... and {count - 10} more")
 
             if not dry_run:
-                result = db.execute(_update_query(value_filter), {"code": code})
+                result = db.execute(_update_query(key, value_filter), {"code": code})
                 print(f"  Updated {result.rowcount} row(s).")
 
         if not any_affected:

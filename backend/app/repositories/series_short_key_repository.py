@@ -6,6 +6,8 @@ from sqlalchemy import CursorResult, text
 from app.database import DbSession
 
 SHORT_KEY_INDEX = "uq_series_sample_short_key"
+# The data_migration row that says the index is ready
+SHORT_KEY_READY = "series_short_key"
 
 _VALID = text("SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(:index)")
 _DROP = text(f"DROP INDEX CONCURRENTLY IF EXISTS {SHORT_KEY_INDEX}")

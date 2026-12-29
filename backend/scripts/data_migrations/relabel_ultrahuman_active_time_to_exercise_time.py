@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import TextClause
 
 from app.database import SessionLocal
+from app.repositories.series_key import SeriesKey, stored_key
 
 PROVIDER = "ultrahuman"
 ACTIVE_TIME_ID = 88
@@ -36,61 +37,73 @@ EXERCISE_TIME_ID = 84
 
 _PARAMS = {"provider": PROVIDER, "active_time": ACTIVE_TIME_ID, "exercise_time": EXERCISE_TIME_ID}
 
-# series_sample: unique on (data_source_id, series_type_definition_id, recorded_at)
-_SERIES_COUNT = text("""
-    SELECT COUNT(*)
-    FROM series_sample dps
-    JOIN data_source ds ON ds.id = dps.data_source_id
-    WHERE ds.provider = :provider
-      AND dps.series_type_definition_id = :active_time
+# series_sample: unique on (source, type, recorded_at), by the columns of either key
+_SERIES_COUNT = {
+    key: text(f"""
+        SELECT COUNT(*)
+        FROM series_sample dps
+        JOIN data_source ds ON {key.of_source_sql("dps", "ds")}
+        WHERE ds.provider = :provider
+          AND {key.type_sql("dps")} = :active_time
 """)
+    for key in SeriesKey
+}
 
 # active_time rows that collide with an already-correct exercise_time row — deleted, not relabeled.
-_SERIES_CONFLICT_COUNT = text("""
-    SELECT COUNT(*)
-    FROM series_sample dps
-    JOIN data_source ds ON ds.id = dps.data_source_id
-    WHERE ds.provider = :provider
-      AND dps.series_type_definition_id = :active_time
-      AND EXISTS (
-          SELECT 1 FROM series_sample e
-          WHERE e.data_source_id = dps.data_source_id
-            AND e.series_type_definition_id = :exercise_time
-            AND e.recorded_at = dps.recorded_at
-      )
+_SERIES_CONFLICT_COUNT = {
+    key: text(f"""
+        SELECT COUNT(*)
+        FROM series_sample dps
+        JOIN data_source ds ON {key.of_source_sql("dps", "ds")}
+        WHERE ds.provider = :provider
+          AND {key.type_sql("dps")} = :active_time
+          AND EXISTS (
+              SELECT 1 FROM series_sample e
+              WHERE {key.same_source_sql("e", "dps")}
+                AND {key.type_sql("e")} = :exercise_time
+                AND e.recorded_at = dps.recorded_at
+          )
 """)
+    for key in SeriesKey
+}
 
-_SERIES_UPDATE = text("""
-    UPDATE series_sample dps
-    SET series_type_definition_id = :exercise_time
-    FROM data_source ds
-    WHERE ds.id = dps.data_source_id
-      AND ds.provider = :provider
-      AND dps.series_type_definition_id = :active_time
-      AND NOT EXISTS (
-          SELECT 1 FROM series_sample e
-          WHERE e.data_source_id = dps.data_source_id
-            AND e.series_type_definition_id = :exercise_time
-            AND e.recorded_at = dps.recorded_at
-      )
+_SERIES_UPDATE = {
+    key: text(f"""
+        UPDATE series_sample dps
+        SET {key.type_column} = :exercise_time
+        FROM data_source ds
+        WHERE {key.of_source_sql("dps", "ds")}
+          AND ds.provider = :provider
+          AND {key.type_sql("dps")} = :active_time
+          AND NOT EXISTS (
+              SELECT 1 FROM series_sample e
+              WHERE {key.same_source_sql("e", "dps")}
+                AND {key.type_sql("e")} = :exercise_time
+                AND e.recorded_at = dps.recorded_at
+          )
 """)
+    for key in SeriesKey
+}
 
 # The EXISTS guard deletes only confirmed duplicates — rows without an exercise_time
 # counterpart (e.g. written by an old pod during a rolling deploy) are left for the
 # next startup run to pick up via _SERIES_UPDATE.
-_SERIES_DELETE_DUPLICATES = text("""
-    DELETE FROM series_sample dps
-    USING data_source ds
-    WHERE ds.id = dps.data_source_id
-      AND ds.provider = :provider
-      AND dps.series_type_definition_id = :active_time
-      AND EXISTS (
-          SELECT 1 FROM series_sample e
-          WHERE e.data_source_id = dps.data_source_id
-            AND e.series_type_definition_id = :exercise_time
-            AND e.recorded_at = dps.recorded_at
-      )
+_SERIES_DELETE_DUPLICATES = {
+    key: text(f"""
+        DELETE FROM series_sample dps
+        USING data_source ds
+        WHERE {key.of_source_sql("dps", "ds")}
+          AND ds.provider = :provider
+          AND {key.type_sql("dps")} = :active_time
+          AND EXISTS (
+              SELECT 1 FROM series_sample e
+              WHERE {key.same_source_sql("e", "dps")}
+                AND {key.type_sql("e")} = :exercise_time
+                AND e.recorded_at = dps.recorded_at
+          )
 """)
+    for key in SeriesKey
+}
 
 # data_point_series_archive: unique on (data_source_id, series_type_definition_id,
 # bucket_start_at, aggregation_type)
@@ -160,9 +173,10 @@ def relabel_ultrahuman_active_time(db: Session, *, dry_run: bool) -> dict[str, i
     the actual rowcount returned by each DML statement. Rows that collide with an
     already-correct exercise_time row are deleted rather than relabeled.
     """
+    key = stored_key(db)
     if dry_run:
-        series_deleted = _scalar_count(db, _SERIES_CONFLICT_COUNT)
-        series_updated = _scalar_count(db, _SERIES_COUNT) - series_deleted
+        series_deleted = _scalar_count(db, _SERIES_CONFLICT_COUNT[key])
+        series_updated = _scalar_count(db, _SERIES_COUNT[key]) - series_deleted
         archive_deleted = _scalar_count(db, _ARCHIVE_CONFLICT_COUNT)
         archive_updated = _scalar_count(db, _ARCHIVE_COUNT) - archive_deleted
         print(f"series_sample:         Would relabel {series_updated}, remove {series_deleted} duplicate(s)")
@@ -175,8 +189,8 @@ def relabel_ultrahuman_active_time(db: Session, *, dry_run: bool) -> dict[str, i
             "archive_deleted": archive_deleted,
         }
 
-    series_updated = db.execute(_SERIES_UPDATE, _PARAMS).rowcount  # ty: ignore[missing-attribute]
-    series_deleted = db.execute(_SERIES_DELETE_DUPLICATES, _PARAMS).rowcount  # ty: ignore[missing-attribute]
+    series_updated = db.execute(_SERIES_UPDATE[key], _PARAMS).rowcount  # ty: ignore[missing-attribute]
+    series_deleted = db.execute(_SERIES_DELETE_DUPLICATES[key], _PARAMS).rowcount  # ty: ignore[missing-attribute]
     archive_updated = db.execute(_ARCHIVE_UPDATE, _PARAMS).rowcount  # ty: ignore[missing-attribute]
     archive_deleted = db.execute(_ARCHIVE_DELETE_DUPLICATES, _PARAMS).rowcount  # ty: ignore[missing-attribute]
 

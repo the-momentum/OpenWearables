@@ -31,6 +31,7 @@ from app.models import (
     WorkoutDetails,
 )
 from app.models.archival_setting import ArchivalSetting
+from app.repositories.series_key import SeriesKey
 from app.schemas.enums import ComputedBy, PeriodKind, ProviderName, SeriesType, get_series_type_id
 from app.schemas.enums.series_types import get_series_type_from_id
 from app.schemas.model_crud.activities import EventRecordQueryParams
@@ -38,6 +39,7 @@ from app.schemas.providers.mobile_sdk import SyncRequest as SDKSyncRequest
 from app.services.event_record_service import event_record_service
 from app.services.sdk.import_service import ImportService, _parse_sync_request
 from tests.factories import DataSourceFactory, EventRecordFactory, UserFactory
+from tests.utils.series_table import source_ids
 
 SDK_ENVELOPE: dict[str, str] = {
     "provider": "apple",
@@ -1251,8 +1253,13 @@ class TestSDKImportUnitConversion:
 
         import_service.import_data_from_request(db, json.dumps(payload), "application/json", str(user.id))
 
-        stored = db.query(SeriesSample).join(DataSource).filter(DataSource.user_id == user.id).one()
-        assert stored.series_type_definition_id == get_series_type_id(SeriesType.exercise_time)
+        stored = (
+            db.query(SeriesSample)
+            .join(DataSource, SeriesKey.SHORT.of_source())
+            .filter(DataSource.user_id == user.id)
+            .one()
+        )
+        assert stored.type_short_id == get_series_type_id(SeriesType.exercise_time)
         assert stored.value == Decimal("10")  # the vigorous one
 
     @pytest.mark.parametrize(
@@ -1444,7 +1451,12 @@ class TestSDKImportPercentageScale:
 
         import_service.import_data_from_request(db, json.dumps(payload), "application/json", str(user.id))
 
-        stored = db.query(SeriesSample).join(DataSource).filter(DataSource.user_id == user.id).one()
+        stored = (
+            db.query(SeriesSample)
+            .join(DataSource, SeriesKey.SHORT.of_source())
+            .filter(DataSource.user_id == user.id)
+            .one()
+        )
         assert stored.value == expected
 
 
@@ -1578,7 +1590,12 @@ class TestSDKImportMealCorrelation:
         }
 
     def _user_samples(self, db: Session, user_id: UUID) -> list[SeriesSample]:
-        return db.query(SeriesSample).join(DataSource).filter(DataSource.user_id == user_id).all()
+        return (
+            db.query(SeriesSample)
+            .join(DataSource, SeriesKey.SHORT.of_source())
+            .filter(DataSource.user_id == user_id)
+            .all()
+        )
 
     def test_food_correlation_creates_meal_with_its_nutrients(self, db: Session, import_service: ImportService) -> None:
         """The correlation's nutrient records are stored on the meal, not as samples; a record
@@ -1865,7 +1882,13 @@ class TestSDKImportAndroidFoodCorrelation:
             "dietary_protein": 32.0,
             "dietary_caffeine": 40.0,
         }
-        assert db.query(SeriesSample).join(DataSource).filter(DataSource.user_id == user.id).count() == 0
+        assert (
+            db.query(SeriesSample)
+            .join(DataSource, SeriesKey.SHORT.of_source())
+            .filter(DataSource.user_id == user.id)
+            .count()
+            == 0
+        )
 
         meals = event_record_service.get_meals(db, user.id, EventRecordQueryParams()).data
         assert meals[0].calories_kcal == 550.0
@@ -1994,14 +2017,14 @@ class TestSDKWorkoutRouteAndSamples:
     def _series(db: Session, user_id: UUID) -> dict[SeriesType, list[SeriesSample]]:
         rows = (
             db.query(SeriesSample)
-            .join(DataSource)
+            .join(DataSource, SeriesKey.SHORT.of_source())
             .filter(DataSource.user_id == user_id)
             .order_by(SeriesSample.recorded_at)
             .all()
         )
         result: dict[SeriesType, list[SeriesSample]] = {}
         for row in rows:
-            result.setdefault(get_series_type_from_id(row.series_type_definition_id), []).append(row)
+            result.setdefault(get_series_type_from_id(row.type_short_id), []).append(row)
         return result
 
     def test_ios_route_stored_as_latitude_longitude_elevation(self, db: Session, import_service: ImportService) -> None:
@@ -2025,8 +2048,7 @@ class TestSDKWorkoutRouteAndSamples:
         import_service.load_data(db, self._samsung_payload(), str(user.id))
 
         workout = db.query(EventRecord).filter(EventRecord.category == "workout").one()
-        series = self._series(db, user.id)
-        assert {row.data_source_id for rows in series.values() for row in rows} == {workout.data_source_id}
+        assert set(source_ids(db)) == {workout.data_source_id}
 
     def test_samsung_samples_and_route_stored(self, db: Session, import_service: ImportService) -> None:
         user = UserFactory()
@@ -2347,8 +2369,13 @@ class TestSDKImportReproductiveHealth:
         result = import_service.load_data(db, self._payload(provider, [record]), str(user.id))
 
         assert result["types"] == ["basal_body_temperature"]
-        sample = db.query(SeriesSample).join(DataSource).filter(DataSource.user_id == user.id).one()
-        assert get_series_type_from_id(sample.series_type_definition_id) == SeriesType.basal_body_temperature
+        sample = (
+            db.query(SeriesSample)
+            .join(DataSource, SeriesKey.SHORT.of_source())
+            .filter(DataSource.user_id == user.id)
+            .one()
+        )
+        assert get_series_type_from_id(sample.type_short_id) == SeriesType.basal_body_temperature
         assert sample.value == Decimal("36.45")
 
     def test_webhook_fires_once_per_new_entry(self, db: Session, import_service: ImportService) -> None:
@@ -2425,10 +2452,10 @@ class TestSDKImportReplaceRanges:
     def _stored(db: Session, user_id: UUID, series_type: SeriesType) -> list[tuple[str, Decimal]]:
         rows = (
             db.query(SeriesSample.recorded_at, SeriesSample.value)
-            .join(DataSource, SeriesSample.data_source_id == DataSource.id)
+            .join(DataSource, SeriesKey.SHORT.of_source())
             .filter(
                 DataSource.user_id == user_id,
-                SeriesSample.series_type_definition_id == get_series_type_id(series_type),
+                SeriesSample.type_short_id == get_series_type_id(series_type),
             )
             .order_by(SeriesSample.recorded_at)
             .all()

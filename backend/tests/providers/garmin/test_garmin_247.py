@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.models import DataSource, HealthScore, SeriesAggregate, SeriesSample, SleepDetails, UserConnection
 from app.repositories.data_point_series_repository import WriteCounts
 from app.repositories.event_record_detail_repository import EventRecordDetailRepository
+from app.repositories.series_key import SeriesKey
 from app.repositories.user_connection_repository import UserConnectionRepository
 from app.repositories.user_repository import UserRepository
 from app.schemas.enums import HealthScoreCategory
@@ -1138,8 +1139,8 @@ class TestGarmin247Data:
         garmin_247.process_items_batch(db, user.id, "epochs", mixed_slot_epochs)
 
         stored = (
-            db.query(SeriesSample.series_type_definition_id, SeriesSample.value)
-            .join(DataSource, DataSource.id == SeriesSample.data_source_id)
+            db.query(SeriesSample.type_short_id, SeriesSample.value)
+            .join(DataSource, SeriesKey.SHORT.of_source())
             .filter(DataSource.user_id == user.id)
             .all()
         )

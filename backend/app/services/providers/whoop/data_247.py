@@ -12,6 +12,7 @@ from app.models import DataSource, EventRecord, SeriesSample
 from app.repositories import EventRecordRepository, UserConnectionRepository
 from app.repositories.data_point_series_repository import WriteCounts
 from app.repositories.data_source_repository import DataSourceRepository
+from app.repositories.series_key import series_key
 from app.schemas.enums import EventCategory, HealthScoreCategory, ProviderName, SeriesType, get_series_type_id
 from app.schemas.model_crud.activities import (
     CalendarPeriod,
@@ -564,13 +565,14 @@ class Whoop247Data(Base247DataTemplate):
     ) -> Decimal | None:
         """Get the most recent value for a series type for this user/provider."""
         type_id = get_series_type_id(series_type)
+        key = series_key(db)
         result = (
             db.query(SeriesSample.value)
-            .join(DataSource, SeriesSample.data_source_id == DataSource.id)
+            .join(DataSource, key.of_source())
             .filter(
                 DataSource.user_id == user_id,
                 DataSource.source == self.provider_name,
-                SeriesSample.series_type_definition_id == type_id,
+                key.type_id == type_id,
             )
             .order_by(SeriesSample.recorded_at.desc())
             .first()

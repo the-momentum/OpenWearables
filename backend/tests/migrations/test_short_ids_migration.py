@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.integrations.celery.tasks import rewrite_series_short_ids_task as rewrite_task
 from app.repositories.data_migration_repository import DataMigrationRepository
 from tests.utils.migrations import load_migration
+from tests.utils.series_table import drop_migration
 
 migration = load_migration("2026_12_21_1200-0b1e044e76aa_short_ids.py")
 fill_migration = load_migration("2026_12_23_1200-bc7919069555_series_sample_fill_short_ids.py")
@@ -20,6 +21,7 @@ _START = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 
 def downgrade() -> None:
+    drop_migration.downgrade()
     fill_migration.downgrade()
     migration.downgrade()
 
@@ -117,6 +119,10 @@ def rewrite_markers(db: Session) -> list[str]:
 
 
 class TestFillShortIdsMigration:
+    @pytest.fixture(autouse=True)
+    def old_table(self, run: Step) -> None:
+        run(drop_migration.downgrade)
+
     def test_a_downgrade_lets_the_rewrite_run_again(self, db: Session, run: Step) -> None:
         rewrite_recorded(db)
 

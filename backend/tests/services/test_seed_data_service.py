@@ -17,7 +17,8 @@ from app.models import (
     UserConnection,
     WorkoutDetails,
 )
-from app.schemas.enums import ProviderName, SeriesType, WorkoutType
+from app.repositories.series_key import SeriesKey
+from app.schemas.enums import ProviderName, SeriesType, WorkoutType, get_series_type_id
 from app.schemas.utils.seed_data import (
     MealConfig,
     SeedDataRequest,
@@ -190,7 +191,7 @@ class TestSeedDataServiceGenerate:
 def _samples_by_series(db: Session, series_type: SeriesType) -> list[SeriesSample]:
     return (
         db.query(SeriesSample)
-        .join(SeriesTypeDefinition, SeriesSample.series_type_definition_id == SeriesTypeDefinition.id)
+        .join(SeriesTypeDefinition, SeriesSample.type_short_id == SeriesTypeDefinition.id)
         .filter(SeriesTypeDefinition.code == series_type.value)
         .all()
     )
@@ -282,7 +283,8 @@ class TestContinuousTimeSeries:
             assert samples, f"no samples generated for {series_type}"
             sources = (
                 db.query(DataSource.provider)
-                .filter(DataSource.id.in_({s.data_source_id for s in samples}))
+                .join(SeriesSample, SeriesKey.SHORT.of_source())
+                .filter(SeriesSample.type_short_id == get_series_type_id(series_type))
                 .distinct()
                 .all()
             )
