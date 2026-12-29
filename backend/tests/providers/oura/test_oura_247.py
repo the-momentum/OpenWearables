@@ -12,7 +12,7 @@ from pytest_mock import MockerFixture
 from sqlalchemy.orm import Session
 
 from app.constants.sleep import SleepStageType
-from app.models import EventRecord, EventRecordAggregate, SeriesAggregate
+from app.models import EventRecord, EventRecordAggregate, SeriesAggregate, SeriesSample
 from app.schemas.enums import SeriesType, get_series_type_id
 from app.schemas.providers.oura.imports import OuraMetJSON
 from app.schemas.sync_status import SyncStatus
@@ -667,3 +667,4 @@ def test_heart_rate_sync_keeps_the_earlier_chunks_when_a_later_request_fails(
     assert outcome.rows_written == 1
     assert outcome.status is SyncStatus.PARTIAL
     assert outcome.error_codes == ("RuntimeError",)
+    assert db.query(SeriesSample).count() == 1

@@ -9,6 +9,7 @@ Tests cover:
 - Reading time series at raw and downsampled resolutions
 """
 
+import gc
 import importlib
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -85,13 +86,9 @@ class TestTimeSeriesServiceBulkCreateSamples:
         self, db: Session, mocker: MockerFixture
     ) -> None:
         """The session keeps the after_commit closure, so the closure must not keep the samples it captured."""
-        import gc
-
-        from app.services import timeseries_service as timeseries_service_module
-
         user = UserFactory()
         DataSourceFactory(source="apple", device_model="device_1")
-        mocker.patch.object(timeseries_service_module.svix_service, "is_enabled", return_value=False)
+        mocker.patch("app.services.timeseries_service.svix_service.is_enabled", return_value=False)
         samples = [
             HeartRateSampleCreate(
                 user_id=user.id,

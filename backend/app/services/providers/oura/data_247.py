@@ -1087,7 +1087,6 @@ class Oura247Data(Base247DataTemplate):
         }
         return self._paginate(db, user_id, "/v2/usercollection/heartrate", params)
 
-
     def save_heart_rate_data(
         self,
         db: DbSession,
