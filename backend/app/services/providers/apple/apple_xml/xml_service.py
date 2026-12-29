@@ -26,7 +26,7 @@ from app.schemas.providers.mobile_sdk import (
 )
 from app.utils.dates import window_seconds
 from app.utils.structured_logging import get_logger
-from app.utils.units import EnergyUnit, UnitConverter
+from app.utils.units import EnergyUnit, LengthUnit, UnitConverter
 
 logger = get_logger(__name__)
 
@@ -296,6 +296,7 @@ class XMLService:
             "heart_rate_min": None,
             "heart_rate_max": None,
             "heart_rate_avg": None,
+            "distance": None,
             "steps_count": None,
         }
 
@@ -303,9 +304,10 @@ class XMLService:
         if value is None:
             return None
         try:
-            return Decimal(str(value))
+            number = Decimal(str(value))
         except (ValueError, ArithmeticError):
             return None
+        return number if number.is_finite() else None
 
     def _update_metrics_from_stat(self, metrics: EventRecordMetrics, statistic: dict[str, Any]) -> None:
         stat_type = statistic.get("type", "")
@@ -325,9 +327,26 @@ class XMLService:
             if avg_value is not None:
                 metrics["heart_rate_avg"] = avg_value
 
-        # Summed across the energy statistics, and left unset when the export reports none
-        energy = self._decimal_from_stat(statistic.get("sum")) if "energyburned" in lowered else None
+        total = self._decimal_from_stat(statistic.get("sum"))
         raw_unit = statistic.get("unit")
+
+        # Summed like the energy below: a multisport workout has a distance per sport
+        if total is not None and raw_unit is not None and "distance" in lowered:
+            distance = UnitConverter.convert_raw(total, raw_unit, LengthUnit.m)
+            if distance is None:
+                logger.warning(
+                    "Workout distance in an unconvertible unit left out",
+                    provider="apple_xml",
+                    task="process_xml_upload",
+                    unit=raw_unit,
+                )
+            else:
+                metrics["distance"] = (metrics["distance"] or 0) + distance
+        elif total is not None and "stepcount" in lowered:
+            metrics["steps_count"] = (metrics["steps_count"] or 0) + int(total)
+
+        # Summed across the energy statistics, and left unset when the export reports none
+        energy = total if "energyburned" in lowered else None
         if energy is not None and raw_unit is not None:
             energy = UnitConverter.convert_raw(energy, raw_unit, EnergyUnit.kcal)
             if energy is None:
