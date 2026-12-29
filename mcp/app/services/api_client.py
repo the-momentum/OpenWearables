@@ -126,7 +126,12 @@ class OpenWearablesClient:
         cursor: str | None = None,
     ) -> dict[str, Any]:
         """Read one page of sleep sessions, optionally including the stage timeline."""
-        params: dict[str, Any] = {"start_date": start_date, "end_date": end_date, "limit": limit}
+        params: dict[str, Any] = {
+            "start_date": start_date,
+            "end_date": end_date,
+            "limit": limit,
+            "source_selection": "per_session",
+        }
         if include_stages:
             params["include"] = ["stages"]
         if cursor:
@@ -139,7 +144,7 @@ class OpenWearablesClient:
         start_date: str | None = None,
         end_date: str | None = None,
     ) -> dict[str, Any]:
-        """Read the backend's inventory of available data types and coverage."""
+        """Read metric and provider counts within an optional date window."""
         params = {key: value for key, value in {"start_date": start_date, "end_date": end_date}.items() if value}
         return await self._request("GET", f"/api/v1/users/{user_id}/summaries/data", params=params)
 

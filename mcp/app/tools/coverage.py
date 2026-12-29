@@ -17,10 +17,11 @@ async def get_data_coverage(
     start_date: str | None = None,
     end_date: str | None = None,
 ) -> dict:
-    """Get the backend's data inventory, including available metric types and date coverage.
+    """Get metric and provider counts within an optional date window.
 
     Omit dates to inspect all stored history, or supply start_date/end_date to inspect
-    a period. Check this before claiming a metric has never synced. Then read sleep
+    a period. The response has counts, not earliest/latest dates or historical date
+    bounds. Check this before claiming a metric has never synced. Then read sleep
     summaries/events or get_timeseries for the actual records. For HRV, resting heart
     rate, respiratory rate and other daily metrics, try timeseries resolution='1day'
     before treating an empty raw query as missing data. Coverage describes the backend,

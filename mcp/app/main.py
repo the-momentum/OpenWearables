@@ -38,7 +38,7 @@ mcp = FastMCP(
     - get_activity_summary: Get daily activity data (steps, calories, heart rate, intensity minutes)
     - get_sleep_summary: Get sleep data for a user over a specified time period
     - get_sleep_events: Read paginated sleep sessions with detailed stage intervals
-    - get_data_coverage: Discover available metric types and their date coverage
+    - get_data_coverage: Read metric and provider counts within an optional date window (no historical date bounds)
     - get_workout_events: Get workout/exercise data for a user over a specified time period
     - get_timeseries: Get time-series samples (intraday heart rate, weight) and, at resolution "1day",
       day values (resting HR, SpO2, HRV, VO2 max)

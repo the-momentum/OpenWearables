@@ -52,7 +52,7 @@ The MCP server provides the following tools for AI assistants:
     Read detailed sleep sessions and ordered stage intervals without discarding backend fields.
   </Card>
   <Card title="Data Coverage" icon="database">
-    Discover available metric types and their synced history before interpreting an empty query.
+    Read metric and provider counts within an optional date window; no historical date bounds are returned.
   </Card>
   <Card title="Workout Events" icon="dumbbell">
     Get workout and exercise sessions for a user within a date range.
@@ -67,18 +67,10 @@ The MCP server provides the following tools for AI assistants:
 
 ## Example Interactions
 
-`get_sleep_summary` reads up to 1,000 daily records per call. Its statistics describe
-only the returned records. When `truncated` is true, pass `next_cursor` as `cursor`
-to continue or split the date range. `get_sleep_events` reads one page, with
-`include_stages=true` by default and `limit` from 1 to 100 (default 10). Follow
-`pagination.next_cursor` for the next page. It preserves the backend's timestamps,
-source details, stage totals and `sleep_stage_intervals`. Stage timelines are
-wearable estimates; they are not a measured sleep latency or a medical diagnosis.
-
-Use `get_data_coverage(user_id="uuid-1")` to inspect all synced history, or supply
-`start_date` and `end_date` to inspect a period. This reports what reached the
-backend. An empty raw timeseries query alone does not establish missing data:
-daily metrics such as HRV and resting heart rate may require `resolution="1day"`.
+Sleep summaries calculate statistics from all nights in the range and return the
+latest `record_limit` details (default 100, or 0 for statistics only), marking
+omitted details with `truncated`. Detailed events filter by session-start date
+rather than wake-up date, with up to 30 sessions per page and continuation via `cursor`.
 
 ### Discovering users
 
