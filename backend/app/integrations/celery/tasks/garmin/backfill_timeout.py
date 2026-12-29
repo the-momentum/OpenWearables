@@ -11,6 +11,7 @@ from celery import current_app as celery_app
 from celery import shared_task
 
 from app.constants.celery_tasks import CeleryTask
+from app.integrations.celery.tasks.garmin.backfill_shared import _release_shared_backfill_primary
 from app.integrations.redis_client import get_redis_client
 from app.services.providers.garmin.backfill_config import (
     DELAY_BETWEEN_TYPES,
@@ -75,6 +76,7 @@ def _finalize_chain_stop(user_id: str, current_window: int, error_msg: str) -> N
         mark_type_failed(user_id, pending_type, error_msg)
     persist_window_results(user_id, current_window)
     complete_backfill(user_id)
+    _release_shared_backfill_primary(user_id, error=error_msg)
 
 
 @shared_task(name=CeleryTask.GARMIN_CHECK_TRIGGERED_TIMEOUT)
