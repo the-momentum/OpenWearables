@@ -763,7 +763,7 @@ as retryable with exponential backoff.
 - Steps
 - Heart rate statistics (min/max/avg)
 
-Distance and steps are read from the workout statistics of the export and summed over all of a workout's statistics. A statistic whose sum or unit is unusable is left out instead of failing the whole workout. Workouts imported before this was in place keep the values they were stored with, so re-import the export if those need distance and steps as well.
+Workouts imported before this release get their distance and steps when you import the export again.
 
 ### Time Series Samples
 - Heart rate

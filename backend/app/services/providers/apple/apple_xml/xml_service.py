@@ -35,13 +35,6 @@ _ENERGY_SERIES = {
     "hkquantitytypeidentifierbasalenergyburned": SeriesType.basal_energy,
 }
 
-# A workout statistic past this is a corrupt export rather than a real measurement: int() on
-# such a sum builds an integer of millions of bits and the km-to-meter conversion overflows.
-# The stored columns have their own limits, checked where the totals are formed.
-MAX_STAT_SUM = Decimal("1e12")
-MAX_DISTANCE_M = Decimal("10000000")  # distance is numeric(10, 3), in meters
-MAX_STEPS = 2_147_483_647  # steps_count is int4
-
 
 class XMLService:
     def __init__(self, source: str | Path | BinaryIO):
@@ -303,6 +296,7 @@ class XMLService:
             "heart_rate_min": None,
             "heart_rate_max": None,
             "heart_rate_avg": None,
+            "distance": None,
             "steps_count": None,
         }
 
@@ -310,9 +304,10 @@ class XMLService:
         if value is None:
             return None
         try:
-            return Decimal(str(value))
+            number = Decimal(str(value))
         except (ValueError, ArithmeticError):
             return None
+        return number if number.is_finite() else None
 
     def _update_metrics_from_stat(self, metrics: EventRecordMetrics, statistic: dict[str, Any]) -> None:
         stat_type = statistic.get("type", "")
@@ -332,52 +327,26 @@ class XMLService:
             if avg_value is not None:
                 metrics["heart_rate_avg"] = avg_value
 
-        # Distance and steps reach a workout only through WorkoutStatistics sums: the export
-        # reports them in the user's display unit (km, mi) and as plain counts. Summed like the
-        # energy statistics below, so a workout spread over several statistics keeps its total.
-        stat_sum = self._decimal_from_stat(statistic.get("sum"))
-        stat_unit = statistic.get("unit")
-        if stat_sum is not None and (
-            not stat_sum.is_finite() or stat_sum > MAX_STAT_SUM or stat_sum < -MAX_STAT_SUM
-        ):
-            logger.warning(
-                "Workout statistic left out, its sum is not a usable number",
-                provider="apple_xml",
-                task="process_xml_upload",
-                sum=str(stat_sum),
-            )
-            stat_sum = None
-        if stat_sum is not None and "distance" in lowered:
-            distance = UnitConverter.convert_raw(stat_sum, stat_unit, LengthUnit.m) if stat_unit is not None else None
-            stored_distance = metrics.get("distance")
-            if distance is not None and stored_distance is not None:
-                distance += stored_distance
-            if distance is None or not 0 <= distance < MAX_DISTANCE_M:
+        total = self._decimal_from_stat(statistic.get("sum"))
+        raw_unit = statistic.get("unit")
+
+        # Summed like the energy below: a multisport workout has a distance per sport
+        if total is not None and raw_unit is not None and "distance" in lowered:
+            distance = UnitConverter.convert_raw(total, raw_unit, LengthUnit.m)
+            if distance is None:
                 logger.warning(
-                    "Workout distance left out, its unit is unusable or the total is past the stored range",
+                    "Workout distance in an unconvertible unit left out",
                     provider="apple_xml",
                     task="process_xml_upload",
-                    unit=stat_unit,
+                    unit=raw_unit,
                 )
             else:
-                metrics["distance"] = distance
-        elif stat_sum is not None and "stepcount" in lowered:
-            steps = int(stat_sum)
-            stored_steps = metrics.get("steps_count")
-            if stored_steps is not None:
-                steps += stored_steps
-            if 0 <= steps <= MAX_STEPS:
-                metrics["steps_count"] = steps
-            else:
-                logger.warning(
-                    "Workout steps left out, the total is past the stored range",
-                    provider="apple_xml",
-                    task="process_xml_upload",
-                )
+                metrics["distance"] = (metrics["distance"] or 0) + distance
+        elif total is not None and "stepcount" in lowered:
+            metrics["steps_count"] = (metrics["steps_count"] or 0) + int(total)
 
         # Summed across the energy statistics, and left unset when the export reports none
-        energy = self._decimal_from_stat(statistic.get("sum")) if "energyburned" in lowered else None
-        raw_unit = statistic.get("unit")
+        energy = total if "energyburned" in lowered else None
         if energy is not None and raw_unit is not None:
             energy = UnitConverter.convert_raw(energy, raw_unit, EnergyUnit.kcal)
             if energy is None:
