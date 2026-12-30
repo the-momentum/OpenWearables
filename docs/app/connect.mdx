@@ -16,6 +16,24 @@ keywords: ["open wearables connect", "apple health app", "health connect app", "
 
 Apple Health and Health Connect keep data on the phone and have no cloud API, so reading it takes a mobile app. Open Wearables Connect is that app: people you invite install it from the store, connect their health data and wearable accounts, and the data goes straight to your Open Wearables instance.
 
+<div className="flex gap-4 overflow-x-auto pb-4 mb-4 sm:grid sm:grid-cols-3">
+  <div className="w-44 shrink-0 sm:w-auto">
+  <Frame caption="Recent data">
+    <img src="/images/connect/home.webp" alt="Home screen with steps, sleep, resting heart rate, active energy and a chart of the last 7 days" />
+  </Frame>
+  </div>
+  <div className="w-44 shrink-0 sm:w-auto">
+  <Frame caption="Data sources">
+    <img src="/images/connect/sources.webp" alt="Sources screen with Apple Health connected and a Connect button for Garmin, Polar, Whoop and Oura" />
+  </Frame>
+  </div>
+  <div className="w-44 shrink-0 sm:w-auto">
+  <Frame caption="Data deletion">
+    <img src="/images/connect/delete-my-data.webp" alt="Delete my data screen with buttons to ask the organisation to delete the data and to disconnect the phone" />
+  </Frame>
+  </div>
+</div>
+
 <CardGroup cols={2}>
   <Card title="App Store" icon="apple" href="https://apps.apple.com/app/open-wearables-connect/id6826874047">
     Download for iPhone, iOS 16 or later.
@@ -89,6 +107,26 @@ The free plan covers up to 5 connected people. See the [product page](https://op
     They scan the QR code or open the link on the phone. The app opens with the server and code filled in, shows who invited them, and asks for access to their health data.
   </Step>
 </Steps>
+
+### What the person sees
+
+<div className="flex gap-4 overflow-x-auto pb-4 mb-4 sm:grid sm:grid-cols-3">
+  <div className="w-44 shrink-0 sm:w-auto">
+  <Frame caption="1. Open">
+    <img src="/images/connect/welcome.webp" alt="Start screen with buttons to scan the invitation QR code, paste the link or enter the details manually" />
+  </Frame>
+  </div>
+  <div className="w-44 shrink-0 sm:w-auto">
+  <Frame caption="2. Accept">
+    <img src="/images/connect/invitation.webp" alt="Invitation screen with the organisation name, server, expiry date, privacy policy, app terms and an Accept invitation button" />
+  </Frame>
+  </div>
+  <div className="w-44 shrink-0 sm:w-auto">
+  <Frame caption="3. Share data">
+    <img src="/images/connect/health-access.webp" alt="Apple Health screen explaining that access is read only and can be changed at any time" />
+  </Frame>
+  </div>
+</div>
 
 To create invitations from your own backend, call [`POST /api/v1/users/{user_id}/invitation-code`](/api-reference/external:-mobile-sdk/generate-invitation-code).
 
