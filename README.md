@@ -126,7 +126,7 @@ Apple Health, Samsung Health and Health Connect keep data on the phone, with no 
 | [Flutter SDK](https://github.com/the-momentum/open_wearables_health_sdk) | Dart wrapper around the native SDKs |
 | [React Native SDK](https://github.com/the-momentum/open-wearables-react-native-sdk) | TypeScript wrapper around the native SDKs |
 
-No app of your own yet? [Open Wearables Connect](https://openwearables.io/platform/connect-app?utm_source=github&utm_medium=readme&utm_campaign=open-wearables) is a ready-made app, available in the App Store and Google Play. It is currently behind a feature flag and needs a version newer than 0.11.0 ([setup guide](https://openwearables.io/docs/app/connect)). A white-label version, published in the stores under your own brand, is available as well.
+No app of your own yet? [Open Wearables Connect](https://openwearables.io/platform/connect-app?utm_source=github&utm_medium=readme&utm_campaign=open-wearables) is a ready-made app, available in the App Store and Google Play. It is currently behind a feature flag and needs a nightly build until release 1.0, expected in the first half of January 2027 ([setup guide](https://openwearables.io/docs/app/connect)). A white-label version, published in the stores under your own brand, is available as well.
 
 The earlier beta app ([guide](https://openwearables.io/docs/app/introduction)) still works, with TestFlight (iOS) and APK (Android) builds on request in [Discord](https://discord.gg/qrcfFnNE6H). It will be retired in favour of Open Wearables Connect.
 

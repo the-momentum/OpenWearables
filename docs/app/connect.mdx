@@ -17,14 +17,17 @@ keywords: ["open wearables connect", "apple health app", "health connect app", "
 Apple Health and Health Connect keep data on the phone and have no cloud API, so reading it takes a mobile app. Open Wearables Connect is that app: people you invite install it from the store, connect their health data and wearable accounts, and the data goes straight to your Open Wearables instance.
 
 <Warning>
-  **Open Wearables Connect is behind a feature flag.** It is off by default, and you turn it on with `MOBILE_APP_ENABLED=true`. The flag is not part of release 0.11.0 or earlier: until the next release, you need an instance built from the `main` branch.
+  **Open Wearables Connect is behind a feature flag.** It is off by default, and you turn it on with `MOBILE_APP_ENABLED=true`. Release 0.11.0 and earlier do not have the flag, see [Requirements](#requirements).
 </Warning>
 
 It replaces the beta [Open Wearables Mobile App](/app/introduction), which will be retired. See [Moving from the beta app](#moving-from-the-beta-app).
 
 ## Requirements
 
-- An Open Wearables instance newer than 0.11.0, reachable from the phone over HTTPS
+- An Open Wearables version that supports the app:
+  - **Release 1.0**, the first official release with support for the app, expected in the first half of January 2027
+  - **Until then, a nightly build**: the `nightly` tag of the [Docker images](/deployment/docker#image-tags), built every night from the `main` branch. Nightly builds are for testing, not for production
+- An instance reachable from the phone over HTTPS
 - Outgoing access from the backend to `licenses.openwearables.io`, where the instance is registered
 - For the people you invite: an iPhone with iOS 16 or later, or a phone with Android 10 or later and Health Connect
 
@@ -50,7 +53,7 @@ The free plan covers up to 5 connected people. See the [product page](https://op
   </Step>
 
   <Step title="Introduce your organisation">
-    On the same tab, set the name, logo and support email that people see before they connect. If you collect other people's health data, link your own privacy policy too, and choose whether they must accept it before connecting.
+    On the same tab, set the name, logo and support email that people see before they connect. You can also link your own privacy policy and terms, which the app shows before a person connects, and require people to accept them before connecting.
   </Step>
 
   <Step title="Choose what the app syncs (optional)">
