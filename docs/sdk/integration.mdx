@@ -147,9 +147,13 @@ Call `startBackgroundSync(syncDaysBack)` after permissions:
 | Platform | Mechanism |
 |----------|-----------|
 | iOS | HealthKit background delivery (new data wakes the app), `BGAppRefreshTask` and `BGProcessingTask` scheduled by the system |
-| Android | WorkManager periodic work (at most every 15 minutes) that runs as a foreground service during a sync, plus an expedited sync when the app goes to the background |
+| Android | WorkManager periodic work (at most every 15 minutes), plus a one-time sync when the app goes to the background. Android SDK 0.13.x and older can also run a sync as a foreground service with a notification |
 
 The OS decides when background work actually runs, based on battery, network, and app usage.
+
+<Note>
+  Android SDK 0.14.0 removed the foreground service and its notification. Flutter SDK 0.0.28 and older and React Native SDK 0.3.0 and older still use Android SDK 0.13.x or older.
+</Note>
 
 ### Disconnect
 
@@ -189,9 +193,9 @@ Some SDK releases need a minimum Open Wearables version, for example when they a
   </Accordion>
   <Accordion title="Android">
     - Set `minSdk` to 29.
-    - The SDK's manifest declares every Health Connect `READ_*` permission it supports, plus `READ_HEALTH_DATA_IN_BACKGROUND`, `FOREGROUND_SERVICE_HEALTH` and `POST_NOTIFICATIONS`. Remove the ones you don't use with `tools:node="remove"`, because Google Play reviews every declared health permission.
+    - The SDK's manifest declares every Health Connect `READ_*` permission it supports, plus `READ_HEALTH_DATA_IN_BACKGROUND` and `READ_HEALTH_DATA_HISTORY`. Remove the ones you don't use with `tools:node="remove"`, because Google Play reviews every declared health permission.
     - Complete the Health apps declaration in the Play Console and publish a privacy policy - both are required for Health Connect access, and background reads need a separate justification for `READ_HEALTH_DATA_IN_BACKGROUND`.
-    - Request `POST_NOTIFICATIONS` at runtime on Android 13+, otherwise the sync notification is hidden.
+    - With Android SDK 0.13.x or older, which includes [some Flutter and React Native versions](#start-background-sync), the manifest also declares `FOREGROUND_SERVICE_HEALTH` and `POST_NOTIFICATIONS`. Complete the foreground service declaration in the Play Console, and request `POST_NOTIFICATIONS` at runtime on Android 13+, otherwise the sync notification is hidden. Android SDK 0.14.0 and newer need neither.
     - For Samsung Health, see [Samsung Health production requirements](/sdk/android/integration#samsung-health-production-requirements).
   </Accordion>
   <Accordion title="Backend">

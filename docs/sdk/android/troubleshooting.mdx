@@ -107,17 +107,12 @@ keywords: ["android health connect troubleshooting", "health connect permissions
     **Solutions:**
 
     1. **Check battery optimization:**
-       Many Android manufacturers (Samsung, Xiaomi, Huawei, etc.) aggressively kill background services. Ask users to:
+       Many Android manufacturers (Samsung, Xiaomi, Huawei, etc.) aggressively restrict background work. Ask users to:
        - Go to Settings → Apps → Your App → Battery → Unrestricted
        - Or Settings → Battery → Battery Optimization → Your App → Don't Optimize
 
-    2. **Verify notification permission (Android 13+):**
-       The SDK uses a foreground service with a notification. On Android 13+, `POST_NOTIFICATIONS` permission must be granted:
-       ```kotlin
-       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-           requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
-       }
-       ```
+    2. **Upgrade to 0.14.0 on phones without Samsung Health:**
+       In older versions, an app that never called `setProvider()` always read Samsung Health in the background. On Pixel, OnePlus, Xiaomi and other phones without it, every background run stopped with "Samsung Health not available". Upgrade the SDK, or call `sdk.setProvider("google")`.
 
     3. **Check WorkManager status:**
        WorkManager handles background scheduling. Verify it's not constrained:
@@ -262,11 +257,37 @@ keywords: ["android health connect troubleshooting", "health connect permissions
        If the device was factory reset or the app's data was cleared, stored credentials are lost and the user needs to sign in again.
   </Accordion>
 
-  <Accordion title="Foreground service notification">
-    **Symptoms:** A persistent notification appears during sync.
+  <Accordion title="Sync notification appears, or setSyncNotification() does nothing">
+    **Symptoms:** A notification appears during sync, or your custom notification text no longer shows after an upgrade.
+
+    **Cause:** Versions before 0.14.0 could run background sync as a foreground service, which has to show a notification. From 0.14.0 the SDK has no foreground service and no notification, so `setSyncNotification()` is a deprecated no-op.
 
     **Solution:**
-    This is expected behavior. The SDK uses a foreground service during active data sync for reliability. The notification disappears once the sync cycle completes. You cannot hide this notification — it's an Android platform requirement for foreground services.
+    Upgrade to 0.14.0 or newer to get rid of the notification, and remove `setSyncNotification()` calls. See the [upgrade notes](/sdk/android#upgrade-notes).
+  </Accordion>
+
+  <Accordion title="Your app's own notifications stopped after upgrading to 0.14.0">
+    **Symptoms:** On Android 13+, your app can no longer request or use the notification permission.
+
+    **Cause:** The SDK manifest no longer declares `POST_NOTIFICATIONS`.
+
+    **Solution:**
+    Declare it in your own `AndroidManifest.xml` and keep requesting it at runtime:
+    ```xml
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    ```
+  </Accordion>
+
+  <Accordion title="Samples deleted on the phone stay in Open Wearables">
+    **Symptoms:** A sample deleted in Health Connect or Samsung Health is still returned by the API.
+
+    **Solutions:**
+
+    1. **Check the versions:**
+       Deletions need Android SDK 0.14.0 or newer and an Open Wearables version newer than 0.11.0. An older backend accepts the upload but keeps the deleted samples.
+
+    2. **Check the data type:**
+       Some types, such as sleep and workouts, are not covered. See [Deleted Samples](/sdk/android/integration#deleted-samples).
   </Accordion>
 </AccordionGroup>
 
