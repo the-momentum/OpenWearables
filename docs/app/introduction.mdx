@@ -32,7 +32,11 @@ Whether you're into self-tracking and want to own your health data, or you're a 
 
 ## How it works
 
-These steps apply while `MOBILE_APP_ENABLED` is off, which is the default. With the flag on, the developer portal creates invitations for Open Wearables Connect. The code under **Enter manually** also works in this app, but you have to type the full API URL yourself.
+These steps apply while `MOBILE_APP_ENABLED` is off, which is the default. With the flag on, the developer portal creates invitations for Open Wearables Connect. They also work in this app:
+
+1. [Register the instance](/app/connect#turn-it-on). The portal does not create invitation codes until the registration is active.
+2. Open the user's profile, click **Connect Mobile App** and copy the code under **Enter manually**.
+3. Copy the full **API base URL** from the top of **Settings**. The invitation shows only the server name, which is not enough for this app.
 
 <Steps>
   <Step title="Get an invitation code">
