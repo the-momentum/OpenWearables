@@ -177,6 +177,8 @@ The defaults in `.env.example` are development values. Override at least these f
 Replacing an existing `SECRET_KEY` (e.g. one shorter than 32 characters, which no longer starts) signs everyone out, invalidates issued SDK tokens and changes the webhook secrets that default to it: register those webhooks again, update the secret in the Suunto portal, and set the new Garmin webhook URL for every data type in the Garmin portal (see [Garmin API Integration](/providers/garmin-api-integration)).
 It also stops every provider connection from working until the previous `SECRET_KEY` is back: their stored tokens no longer decrypt, and Polar webhooks are rejected (see [Provider token encryption](#provider-token-encryption)).
 
+To use the [Open Wearables Connect](/app/connect) app, set `MOBILE_APP_ENABLED=true`. It is off by default, and available from release 1.0 and in the `nightly` images before it.
+
 `VITE_API_URL` is a frontend variable and is not part of `.env.example`—add it to the same `.env`. For a local trial of this stack, set it to `http://localhost:8000`; in production it is typically the same value as `API_BASE_URL`.
 
 Open Wearables does not use `OTEL_PROPAGATORS`, but FastAPI loads the propagators it lists at startup. If your platform sets it to one that is not installed in the image, such as `b3`, every backend container fails with `ValueError: Propagator b3 not found`. Unset it for these containers.
