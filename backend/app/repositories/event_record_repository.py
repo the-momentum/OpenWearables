@@ -384,6 +384,63 @@ class EventRecordRepository(
         db_session.commit()
         return len(deleted)
 
+    @staticmethod
+    def fill_missing_zone_offset(db_session: DbSession, record: EventRecord, zone_offset: str | None) -> bool:
+        """Fill in a missing zone_offset on an existing record and queue its old and new local days."""
+        if record.zone_offset is not None or zone_offset is None:
+            return False
+        old_days = local_days(record.data_source_id, record.start_datetime, record.end_datetime, record.zone_offset)
+        record.zone_offset = zone_offset
+        db_session.flush()
+        mark_dirty_days(
+            db_session,
+            [
+                *old_days,
+                *local_days(record.data_source_id, record.start_datetime, record.end_datetime, zone_offset),
+            ],
+        )
+        return True
+
+    def _fill_missing_zone_offsets(
+        self, db_session: DbSession, values_list: list[dict], inserted_ids: set[UUID]
+    ) -> None:
+        """Fill in missing zone_offsets for time-keyed rows that conflicted in bulk_create."""
+        conflicted = {
+            (v["data_source_id"], v["start_datetime"], v["end_datetime"]): v["zone_offset"]
+            for v in values_list
+            if v["id"] not in inserted_ids
+            and v["zone_offset"] is not None
+            and v["category"] not in EXTERNAL_ID_KEYED_CATEGORIES
+        }
+        if not conflicted:
+            return
+
+        keys = list(conflicted)
+        dirty: list[tuple[UUID, date]] = []
+        for i in range(0, len(keys), 2_000):
+            key_chunk = keys[i : i + 2_000]
+            rows = (
+                db_session.query(self.model)
+                .filter(
+                    tuple_(
+                        self.model.data_source_id,
+                        self.model.start_datetime,
+                        self.model.end_datetime,
+                    ).in_(key_chunk),
+                    self.model.category.not_in(EXTERNAL_ID_KEYED_CATEGORIES),
+                    self.model.zone_offset.is_(None),
+                )
+                .all()
+            )
+            for row in rows:
+                new_offset = conflicted[(row.data_source_id, row.start_datetime, row.end_datetime)]
+                dirty.extend(local_days(row.data_source_id, row.start_datetime, row.end_datetime, row.zone_offset))
+                row.zone_offset = new_offset
+                dirty.extend(local_days(row.data_source_id, row.start_datetime, row.end_datetime, new_offset))
+        if dirty:
+            db_session.flush()
+            mark_dirty_days(db_session, dirty)
+
     def create(self, db_session: DbSession, creator: EventRecordCreate) -> EventRecord:
         if existing := self._fetch_by_external_id(db_session, [creator]).get(creator.id):
             record = self._refresh_from(db_session, existing, creator)
@@ -393,10 +450,14 @@ class EventRecordRepository(
                 record = self._fetch_existing(
                     db_session, existing.data_source_id, creator.start_datetime, creator.end_datetime
                 )
+                if record is not None and self.fill_missing_zone_offset(db_session, record, creator.zone_offset):
+                    db_session.commit()
+                    db_session.refresh(record)
             return record or existing
         data_source_id, provider, creation = self._build_creation(db_session, creator)
         try:
             db_session.add(creation)
+            db_session.flush()
             self._record_coverage(db_session, [(creator, provider)])
             mark_dirty_days(
                 db_session,
@@ -410,6 +471,9 @@ class EventRecordRepository(
             if existing := self._fetch_by_external_id(db_session, [creator]).get(creator.id) or self._fetch_existing(
                 db_session, data_source_id, creation.start_datetime, creation.end_datetime
             ):
+                if self.fill_missing_zone_offset(db_session, existing, creator.zone_offset):
+                    db_session.commit()
+                    db_session.refresh(existing)
                 return existing
             raise
 
@@ -430,6 +494,7 @@ class EventRecordRepository(
             if existing := self._fetch_existing(
                 db_session, data_source_id, creation.start_datetime, creation.end_datetime
             ):
+                self.fill_missing_zone_offset(db_session, existing, creator.zone_offset)
                 return existing
             raise
         self._record_coverage(db_session, [(creator, provider)])
@@ -527,6 +592,7 @@ class EventRecordRepository(
                 )
             ),
         )
+        self._fill_missing_zone_offsets(db_session, values_list, inserted_ids)
         # NOTE: Caller should commit - allows batching multiple operations
 
         stored |= {record_id: record_id for record_id in inserted_ids}

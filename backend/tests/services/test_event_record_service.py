@@ -1617,6 +1617,31 @@ class TestCreateOrMergeSleep:
         assert self._sleep_coverage_end_after_sending(db, data_source, self._dt(7)) == self._dt(8)
         assert self._sleep_coverage_end_after_sending(db, data_source, self._dt(9)) == self._dt(9)
 
+    def test_same_window_reimport_fills_missing_zone_offset_without_overwriting(self, db: Session) -> None:
+        """Merging a sleep session with the exact same window fills null zone_offset without overwriting."""
+        data_source = DataSourceFactory(provider=ProviderName.APPLE, source="apple_health_xml")
+        start, end = self._dt(23, day=20), self._dt(7, day=21)
+
+        first = self._record(data_source, start, end, zone_offset=None)
+        stored = event_record_service.create_or_merge_sleep(
+            db, data_source.user_id, first, self._detail(first.id), self.THRESHOLD
+        )
+        assert stored.zone_offset is None
+
+        second = self._record(data_source, start, end, zone_offset="+09:00")
+        updated = event_record_service.create_or_merge_sleep(
+            db, data_source.user_id, second, self._detail(second.id), self.THRESHOLD
+        )
+        assert updated.id == stored.id
+        assert updated.zone_offset == "+09:00"
+
+        third = self._record(data_source, start, end, zone_offset="+02:00")
+        kept = event_record_service.create_or_merge_sleep(
+            db, data_source.user_id, third, self._detail(third.id), self.THRESHOLD
+        )
+        assert kept.id == stored.id
+        assert kept.zone_offset == "+09:00"
+
 
 class TestGetSleepSessions:
     """Test get_sleep_sessions response fields."""
