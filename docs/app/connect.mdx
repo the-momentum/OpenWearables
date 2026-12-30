@@ -35,7 +35,9 @@ It replaces the beta [Open Wearables Mobile App](/app/introduction), which will 
 
 - An Open Wearables version that supports the app:
   - **Release 1.0**, the first official release with support for the app, expected in the first half of January 2027
-  - **Until then, a nightly build**: the `nightly` tag of the [Docker images](/deployment/docker#image-tags), built every night from the `main` branch
+  - **Until then, the current `main` branch**, in one of two ways:
+    - **Docker images:** use the [`nightly` tag](/deployment/docker#image-tags), built every night from `main`
+    - **Source code from GitHub:** a fresh clone is on `main` and already supports the app. If you cloned before December 17, 2026, run `git pull` and then `docker compose up -d --build`. The source code of release 0.11.0 does not support it
 - An instance reachable from the phone over HTTPS
 - Outgoing access from the backend to `licenses.openwearables.io`, where the instance is registered
 - For the people you invite: an iPhone with iOS 16 or later, or a phone with Android 10 or later and Health Connect
