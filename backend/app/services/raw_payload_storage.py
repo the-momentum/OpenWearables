@@ -203,7 +203,7 @@ def put_payload_to_s3(
     """Upload a serialized payload to S3 and return its ``s3://bucket/key`` reference.
 
     Key format: {prefix}/{provider}/{source}/{YYYY-MM-DD}/{user_id}/{uuid}.json
-    Metadata includes user_id, trace_id, and size for easy filtering.
+    S3 metadata uses hyphenated keys (user-id, trace-id, size-bytes).
 
     Returns None on failure - a caller that needs the reference has to handle that.
     """
@@ -221,13 +221,13 @@ def put_payload_to_s3(
     metadata: dict[str, str] = {
         "source": source,
         "provider": provider,
-        "size_bytes": str(len(body)),
+        "size-bytes": str(len(body)),
         "timestamp": now.isoformat(),
     }
     if user_id:
-        metadata["user_id"] = user_id
+        metadata["user-id"] = user_id
     if trace_id:
-        metadata["trace_id"] = trace_id
+        metadata["trace-id"] = trace_id
 
     try:
         _s3_client.put_object(
@@ -264,7 +264,7 @@ def store_fit_file(
 
     now = datetime.now(UTC)
     key = f"fit-files/{provider}/{now.strftime('%Y-%m-%d')}/{user_id}/{activity_id}.fit"
-    metadata = {"provider": provider, "user_id": user_id, "activity_id": str(activity_id)}
+    metadata = {"provider": provider, "user-id": user_id, "activity-id": str(activity_id)}
 
     try:
         _s3_client.put_object(
