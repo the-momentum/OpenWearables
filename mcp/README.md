@@ -18,7 +18,13 @@ MCP (Model Context Protocol) server for Open Wearables, enabling AI assistants l
 Sleep summaries compute statistics from the full date range and return the latest
 `record_limit` details (default 100; set 0 for statistics only); `truncated` means
 older details were omitted. Detailed sleep events have 1–30 sessions per page,
-include stage intervals by default, and filter by session start rather than wake-up date.
+include stage intervals by default, and require sessions to start at or after
+`start_date` and end strictly before midnight following `end_date` (not merely overlap the window).
+
+**Upgrade note:** sleep-summary details now return newest first rather than the
+backend's previous ascending order. The default returns the latest 100 details;
+statistics still cover the complete requested range. Set `record_limit=0` for
+statistics only, request more details explicitly, or narrow the range for older nights.
 
 ## Prerequisites
 

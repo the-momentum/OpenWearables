@@ -69,8 +69,9 @@ The MCP server provides the following tools for AI assistants:
 
 Sleep summaries calculate statistics from all nights in the range and return the
 latest `record_limit` details (default 100, or 0 for statistics only), marking
-omitted details with `truncated`. Detailed events filter by session-start date
-rather than wake-up date, with up to 30 sessions per page and continuation via `cursor`.
+omitted details with `truncated`; detail records are now ordered newest first.
+Detailed events must start at or after `start_date` and end strictly before midnight
+following `end_date`, with up to 30 sessions per page and continuation via `cursor`.
 
 ### Discovering users
 
@@ -93,6 +94,8 @@ His longest sleep was 8h 15m on Monday, and shortest was 6h 30m on Thursday."
 For raw stage intervals, use the ID returned by `get_users` in
 `get_sleep_events(user_id="uuid-1", start_date="2026-01-27", end_date="2026-01-28")`;
 the previous start day includes the overnight session ending on January 28.
+To retrieve a session starting January 28 at 23:00 and ending January 29 at 07:00,
+use `end_date="2026-01-29"`; January 28 alone excludes it.
 Pass the response's `pagination.next_cursor` as `cursor` to continue.
 
 ### Generic request (no time range specified)

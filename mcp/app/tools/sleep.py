@@ -141,16 +141,19 @@ async def get_sleep_events(
 
     Args:
         user_id: UUID discovered with get_users.
-        start_date: First session-start date, YYYY-MM-DD (inclusive).
-        end_date: Last session-start date, YYYY-MM-DD (inclusive).
+        start_date: Lower bound on session start, YYYY-MM-DD (at or after midnight).
+        end_date: Upper bound on session end, YYYY-MM-DD (strictly before the next midnight).
         include_stages: Include ordered awake/light/deep/REM intervals, default true.
         limit: Sessions per page, 1-30, default 10.
         cursor: pagination.next_cursor from the previous response; omit for page one.
 
     Returns the unmodified backend page including data, pagination and metadata.
-    These dates filter when a session STARTED; summaries date nights by when they
-    ENDED. To inspect a wake-up day's overnight session, include the previous day
-    in this tool's start-date window. Per-session source selection avoids counting
+    Sessions must start on or after start_date and end strictly before midnight
+    following end_date; overlapping-window matching is not enabled. Summaries
+    instead date nights by when they ended. A January 28-only query excludes a
+    session starting January 28 at 23:00 and ending January 29 at 07:00; include
+    January 29 as end_date to retrieve it. For an overnight session ending on a
+    wake-up day, include its previous start day as start_date. Per-session source selection avoids counting
     overlapping recordings from multiple devices twice on backends that support it.
     Follow pagination.next_cursor until absent for further pages. Missing fields
     remain null. Stage intervals are wearable estimates, not measured sleep latency.
