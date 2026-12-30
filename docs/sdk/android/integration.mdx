@@ -181,7 +181,7 @@ if (!success) {
 | Feature | Health Connect (`"google"`) | Samsung Health (`"samsung"`) |
 |---------|---------------------------|------------------------------|
 | Device support | All Android 10+ | Samsung devices only |
-| Data types | 25+ types | 16 types |
+| Data types | 30+ types | 17 types |
 | Pre-installed | Android 14+ | Samsung devices |
 | Install required | Play Store (Android < 14) | Samsung Health app |
 
@@ -274,9 +274,25 @@ startSyncWithHistory(90)
 
 | Mechanism | Description |
 |-----------|-------------|
-| WorkManager | Periodic background sync with system-managed scheduling |
-| Foreground Service | Used during active sync for reliability (`health` type) |
-| Notification | Shows a notification during active sync (Android 13+ requires permission) |
+| Periodic work | WorkManager runs a sync at most every 15 minutes. The system decides the exact time |
+| Follow-up sync | One-time WorkManager job, for example when the app goes to the background or a sync didn't finish. Runs as an expedited job on Android 12+ |
+
+The SDK doesn't use a foreground service and shows no notification, so background sync doesn't need `POST_NOTIFICATIONS`. If you upgrade from 0.13.x, see the [upgrade notes](/sdk/android#upgrade-notes).
+
+### Deleted Samples
+
+From version 0.14.0, the SDK detects samples deleted in Health Connect or Samsung Health. It reads the affected day again and uploads it with a `replaceRanges` entry, so that the server can replace what it stored for that day.
+
+<Warning>
+  This needs an Open Wearables version newer than 0.11.0. Version 0.11.0 and older accept the upload but ignore `replaceRanges`, so the deleted samples stay on the server.
+</Warning>
+
+| Provider | Not covered |
+|----------|-------------|
+| Health Connect | Food, water, women's health (except basal body temperature), sleep, workouts, power and total calories |
+| Samsung Health | Steps, active calories, food, water, sleep and workouts |
+
+Samples older than a year or older than the `syncDaysBack` window are not covered either. For Health Connect without `READ_HEALTH_DATA_HISTORY`, the limit is 30 days. The [changelog](https://github.com/the-momentum/open_wearables_android_sdk/blob/main/CHANGELOG.md) has the full list of limits.
 
 ### Stop Sync
 
@@ -351,7 +367,7 @@ Samsung Health works on your development build with Developer Mode - **for read 
 
 ### Background sync
 
-Samsung Health does **not** use the `android.permission.health.*` declarations Health Connect relies on - permissions are granted through Samsung Health's own dialog, so no extra manifest permissions are needed for the Samsung provider. Background sync uses the same WorkManager and foreground-service mechanism as Health Connect; see [Troubleshooting](/sdk/android/troubleshooting) for the battery-optimization and `POST_NOTIFICATIONS` requirements that affect it.
+Samsung Health does **not** use the `android.permission.health.*` declarations Health Connect relies on - permissions are granted through Samsung Health's own dialog, so no extra manifest permissions are needed for the Samsung provider. Background sync uses the same WorkManager mechanism as Health Connect; see [Troubleshooting](/sdk/android/troubleshooting#battery-optimization) for the battery settings that affect it.
 
 ## Complete Integration Example
 
@@ -501,7 +517,7 @@ The payload includes a `provider` field (`"samsung"` or `"google"`) and the SDK 
 ```json
 {
   "provider": "google",
-  "sdkVersion": "0.13.3",
+  "sdkVersion": "0.14.0",
   "syncTimestamp": "2025-01-15T10:30:00Z",
   "data": {
     "records": [...],
