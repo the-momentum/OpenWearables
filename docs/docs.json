@@ -100,8 +100,9 @@
             ]
           },
           {
-            "group": "Open Wearables Mobile App",
+            "group": "Mobile Apps",
             "pages": [
+              "app/connect",
               "app/introduction"
             ]
           },
