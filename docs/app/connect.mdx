@@ -1,0 +1,101 @@
+---
+title: "Open Wearables Connect"
+sidebarTitle: "Open Wearables Connect"
+description: "The ready-made iOS and Android app that people you invite use to share Apple Health, Health Connect and wearable data with your Open Wearables instance."
+keywords: ["open wearables connect", "apple health app", "health connect app", "MOBILE_APP_ENABLED", "invitation code"]
+"og:title": "Open Wearables Connect | Ready-Made App for iOS and Android"
+"og:description": "The ready-made iOS and Android app that people you invite use to share Apple Health, Health Connect and wearable data with your Open Wearables instance."
+"og:url": "https://docs.openwearables.io/app/connect"
+"og:type": "article"
+"twitter:title": "Open Wearables Connect | Ready-Made App for iOS and Android"
+"twitter:description": "The ready-made iOS and Android app that people you invite use to share Apple Health, Health Connect and wearable data with your Open Wearables instance."
+"twitter:card": "summary_large_image"
+---
+
+## Overview
+
+Apple Health and Health Connect keep data on the phone and have no cloud API, so reading it takes a mobile app. Open Wearables Connect is that app: people you invite install it from the store, connect their health data and wearable accounts, and the data goes straight to your Open Wearables instance.
+
+<Warning>
+  **Open Wearables Connect is behind a feature flag.** It is off by default, and you turn it on with `MOBILE_APP_ENABLED=true`. The flag is not part of release 0.11.0 or earlier: until the next release, you need an instance built from the `main` branch.
+</Warning>
+
+It replaces the beta [Open Wearables Mobile App](/app/introduction), which will be retired. See [Moving from the beta app](#moving-from-the-beta-app).
+
+## Requirements
+
+- An Open Wearables instance newer than 0.11.0, reachable from the phone over HTTPS
+- Outgoing access from the backend to `licenses.openwearables.io`, where the instance is registered
+- For the people you invite: an iPhone with iOS 16 or later, or a phone with Android 10 or later and Health Connect
+
+The free plan covers up to 5 connected people. See the [product page](https://openwearables.io/platform/connect-app) for larger plans and a version under your own brand.
+
+## Turn it on
+
+<Steps>
+  <Step title="Set the feature flag">
+    Add the variable where your backend gets its environment variables, such as the `.env` next to your Compose file (`backend/config/.env` in the local development stack):
+
+    ```bash .env
+    MOBILE_APP_ENABLED=true
+    ```
+
+    Then recreate the containers with `docker compose up -d`. A **Mobile app** tab appears under **Settings** in the developer portal.
+  </Step>
+
+  <Step title="Register the instance">
+    In **Settings > Mobile app**, enter an admin email, accept the terms of service and click **Register instance**. Then click the confirmation link sent to that address. The tab shows **App enabled** once the registration is active.
+
+    Registering sends the license server a random instance ID, a public key, the admin email and your consents. Connected people are known to it only by a pseudonymous ID. It never receives their names, emails or health data.
+  </Step>
+
+  <Step title="Introduce your organisation">
+    On the same tab, set the name, logo and support email that people see before they connect. If you collect other people's health data, link your own privacy policy too, and choose whether they must accept it before connecting.
+  </Step>
+
+  <Step title="Choose what the app syncs (optional)">
+    Under **Synced data**, pick the data types the app asks for and how far back the first sync reads. The default is every supported type and the whole history.
+  </Step>
+</Steps>
+
+## Invite someone
+
+<Steps>
+  <Step title="Create the invitation">
+    In the developer portal, open the user's profile and click **Connect Mobile App**. You get a QR code, an invitation link, and the server and code for typing in by hand. If email is configured on your instance, you can send the invitation from the same window.
+
+    An invitation works once and expires after 7 days. Creating a new one replaces any earlier one for that user.
+  </Step>
+
+  <Step title="Install the app">
+    The person installs Open Wearables Connect from the [App Store](https://apps.apple.com/app/open-wearables-connect/id6826874047) or [Google Play](https://play.google.com/store/apps/details?id=io.openwearables.connect).
+  </Step>
+
+  <Step title="Connect">
+    They scan the QR code or open the link on the phone. The app opens with the server and code filled in, shows who invited them, and asks for access to their health data.
+  </Step>
+</Steps>
+
+To create invitations from your own backend, call [`POST /api/v1/users/{user_id}/invitation-code`](/api-reference/external:-mobile-sdk/generate-invitation-code).
+
+## Moving from the beta app
+
+The beta [Open Wearables Mobile App](/app/introduction) will be retired in favour of Open Wearables Connect. No date is set yet.
+
+<Info>
+  **A smooth move is planned but not available yet.** It needs changes in the iOS and Android SDKs that the current version of Open Wearables Connect does not include. This page will describe the steps once they are released.
+</Info>
+
+What to expect once it is available:
+
+- **The user stays the same.** You invite the existing user again, and the data already in your instance stays with their profile.
+- **History is not sent twice.** The app checks what your instance already holds and sends what is missing, with a short overlap.
+
+Until then, connecting an existing user with Open Wearables Connect makes the app send their whole history again (or as far back as you set under **Synced data**). If the beta app works for you, we recommend waiting.
+
+On Android, Open Wearables Connect currently reads Health Connect only. Unlike the beta app, it does not read Samsung Health directly.
+
+## Turn it off
+
+- **Unregister** in **Settings > Mobile app** stops every phone connected through the app from syncing. The SDK and API keep working, and you can register again later.
+- Setting `MOBILE_APP_ENABLED=false` only hides the tab and the Connect invitation in the developer portal. It does not disconnect phones, so unregister first.
