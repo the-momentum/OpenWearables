@@ -47,7 +47,7 @@ Once running, you can access:
 | `make build` | Build Docker images |
 | `make run` | Start in detached mode |
 | `make up` | Start in foreground |
-| `make watch` | Start with hot-reload (recommended for development) |
+| `make watch` | Start with hot-reload (recommended for development). Recreates the API, workers, Flower, and Svix when `backend/config/.env` changes |
 | `make stop` | Stop containers |
 | `make down` | Remove containers |
 | `make test` | Run backend tests |
@@ -98,6 +98,8 @@ bun run dev
 - Frontend: `frontend/.env.example` -> `frontend/.env`
 
 The backend does not start while `SECRET_KEY` is empty or shorter than 32 characters.
+
+`make watch` recreates the services that load `backend/config/.env` when that file changes, so the new values are injected into the containers. It then copies the current backend source back into those containers, because recreation starts from the image and Compose Watch does not replay earlier file syncs. `docker compose watch` alone restarts a container without re-reading `env_file`, and the old environment stays in place.
 
 ## Development Patterns
 

@@ -36,7 +36,7 @@ bun install
 bun run dev            # http://localhost:3000
 ```
 
-With Docker, `docker compose watch` from the repository root runs the portal
+With Docker, `make watch` from the repository root runs the portal
 together with the backend, with hot reload.
 
 ## Checks

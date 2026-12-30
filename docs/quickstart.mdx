@@ -66,17 +66,18 @@ Get Open Wearables running locally and start integrating wearable device data.
     docker compose up -d
     ```
     
-    For development with hot-reloading, use the `--watch` flag:
+    For development with hot-reloading:
     
     ```bash
-    docker compose watch
+    make watch
     ```
     
-    The `--watch` flag enables automatic file synchronization and service restarts:
+    That starts Compose Watch, which syncs code and restarts services on file updates:
     - **Backend**: Automatically syncs code changes and restarts services on file updates
     - **Frontend**: Hot-reloads on source file changes
     - **Migrations**: Restarts backend when migration files change
     - **Dependencies**: Rebuilds containers when package files change
+    - **`backend/config/.env`**: Recreates the API, workers, Flower, and Svix so Compose injects the new environment variables
     
     This will start all required services:
     - PostgreSQL database
