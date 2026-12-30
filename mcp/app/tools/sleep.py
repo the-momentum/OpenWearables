@@ -137,7 +137,7 @@ async def get_sleep_events(
     limit: Annotated[int, Field(ge=1, le=30, strict=True)] = 10,
     cursor: str | None = None,
 ) -> dict:
-    """Read one page of sleep sessions and optional raw stage intervals.
+    """Read sleep sessions starting on/after start_date and ending before midnight following end_date.
 
     Args:
         user_id: UUID discovered with get_users.

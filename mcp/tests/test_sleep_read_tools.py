@@ -234,3 +234,5 @@ async def test_mcp_schema_exposes_the_callers_detail_budget() -> None:
     events = tools["get_sleep_events"]
     event_schema = events.get("inputSchema") or events["input_schema"]
     assert event_schema["properties"]["limit"]["maximum"] == 30
+    assert "starting on/after start_date" in events["description"]
+    assert "ending before midnight following end_date" in events["description"]
