@@ -396,6 +396,7 @@ async def test_get_sleep_summary_carries_stage_totals_through(httpx_mock: HTTPXM
     assert record["end_datetime"] == "2026-01-05T07:30:00+00:00"
     assert record["duration_minutes"] == 495
     assert record["source"] == "apple"
+    assert record["source_details"] == {"provider": "apple", "source": "Connect", "device": "iPhone15,2"}
     # The raw start_time/end_time keys are replaced by the normalized pair
     assert "start_time" not in record
     assert "end_time" not in record

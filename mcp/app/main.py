@@ -8,6 +8,7 @@ from fastmcp import FastMCP
 from app.config import settings
 from app.prompts import prompts_router
 from app.tools.activity import activity_router
+from app.tools.coverage import coverage_router
 from app.tools.menstrual_cycles import menstrual_cycles_router
 from app.tools.sleep import sleep_router
 from app.tools.timeseries import timeseries_router
@@ -36,6 +37,8 @@ mcp = FastMCP(
     - get_users: Discover users accessible via your API key
     - get_activity_summary: Get daily activity data (steps, calories, heart rate, intensity minutes)
     - get_sleep_summary: Get sleep data for a user over a specified time period
+    - get_sleep_events: Read paginated sleep sessions with detailed stage intervals
+    - get_data_coverage: Read metric and provider counts within an optional date window (no historical date bounds)
     - get_workout_events: Get workout/exercise data for a user over a specified time period
     - get_timeseries: Get time-series samples (intraday heart rate, weight) and, at resolution "1day",
       day values (resting HR, SpO2, HRV, VO2 max)
@@ -119,6 +122,7 @@ mcp = FastMCP(
 mcp.mount(users_router)
 mcp.mount(activity_router)
 mcp.mount(sleep_router)
+mcp.mount(coverage_router)
 mcp.mount(workouts_router)
 mcp.mount(timeseries_router)
 mcp.mount(menstrual_cycles_router)
