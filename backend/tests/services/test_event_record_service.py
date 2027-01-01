@@ -1670,6 +1670,27 @@ class TestCreateOrMergeSleep:
         mock_sleep.assert_called_once()
         assert mock_sleep.call_args.kwargs["zone_offset"] == "+09:00"
 
+    def test_widening_merge_fills_missing_zone_offset_and_reports_it_to_webhook(self, db: Session) -> None:
+        """Widening a sleep with null zone_offset backfills from the incoming segment, queues old day, and emits it."""
+        data_source = DataSourceFactory(provider=ProviderName.APPLE, source="apple_health_xml")
+        first = self._record(data_source, self._dt(16, day=20), self._dt(20, day=20), zone_offset=None)
+        event_record_service.create_or_merge_sleep(
+            db, data_source.user_id, first, self._detail(first.id), self.THRESHOLD
+        )
+        pop_dirty_days(100)
+
+        second = self._record(data_source, self._dt(20, 10, day=20), self._dt(23, day=20), zone_offset="+09:00")
+        with patch("app.services.event_record_service.on_sleep_created", autospec=True) as mock_sleep:
+            widened = event_record_service.create_or_merge_sleep(
+                db, data_source.user_id, second, self._detail(second.id), self.THRESHOLD
+            )
+        assert widened.zone_offset == "+09:00"
+        mock_sleep.assert_called_once()
+        assert mock_sleep.call_args.kwargs["zone_offset"] == "+09:00"
+        queued = {(sid, day.isoformat()) for sid, day in pop_dirty_days(100)}
+        assert (data_source.id, "2026-03-20") in queued
+        assert (data_source.id, "2026-03-21") in queued
+
 
 class TestGetSleepSessions:
     """Test get_sleep_sessions response fields."""
