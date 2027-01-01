@@ -8,6 +8,7 @@ Tests cover:
 - get_latest_per_category
 - bulk_create with on_conflict_do_nothing
 - bulk_create_keeping_highest
+- bulk_upsert
 """
 
 from datetime import datetime, timedelta, timezone
@@ -581,6 +582,72 @@ class TestHealthScoreRepositoryBulkCreateKeepingHighest:
         assert (written.inserted, written.updated) == (0, 0)
 
 
+class TestHealthScoreRepositoryBulkUpsert:
+    DAY = datetime(2026, 10, 28, tzinfo=timezone.utc)
+
+    def _readiness(self, user_id: UUID, value: str, contributor: int = 50) -> HealthScoreCreate:
+        return HealthScoreCreate(
+            id=uuid4(),
+            user_id=user_id,
+            provider=ProviderName.OURA,
+            category=HealthScoreCategory.READINESS,
+            value=Decimal(value),
+            recorded_at=self.DAY,
+            components={"previous_night": {"value": contributor}},
+        )
+
+    def _stored(self, db: Session, user_id: UUID) -> tuple[Decimal | None, int]:
+        [score] = db.query(HealthScore).filter(HealthScore.user_id == user_id).all()
+        db.refresh(score)
+        assert score.components is not None
+        return score.value, score.components["previous_night"]["value"]
+
+    @pytest.mark.parametrize("rescored", ["73", "41"])
+    def test_a_rescore_replaces_the_value_and_components(
+        self, db: Session, repo: HealthScoreRepository, rescored: str
+    ) -> None:
+        user = UserFactory()
+        first = repo.bulk_upsert(db, [self._readiness(user.id, "58", 40)])
+
+        second = repo.bulk_upsert(db, [self._readiness(user.id, rescored, 70)])
+
+        assert self._stored(db, user.id) == (Decimal(rescored), 70)
+        assert (first.inserted, first.updated) == (1, 0)
+        assert (second.inserted, second.updated) == (0, 1)
+
+    def test_an_unchanged_score_is_not_counted(self, db: Session, repo: HealthScoreRepository) -> None:
+        user = UserFactory()
+        repo.bulk_upsert(db, [self._readiness(user.id, "58")])
+
+        again = repo.bulk_upsert(db, [self._readiness(user.id, "58")])
+
+        assert (again.inserted, again.updated) == (0, 0)
+
+    def test_one_batch_keeps_the_last_score_sent(self, db: Session, repo: HealthScoreRepository) -> None:
+        # ON CONFLICT DO UPDATE can't touch a row twice in one statement
+        user = UserFactory()
+
+        written = repo.bulk_upsert(db, [self._readiness(user.id, "73"), self._readiness(user.id, "58")])
+
+        assert self._stored(db, user.id) == (Decimal("58"), 50)
+        assert (written.inserted, written.updated) == (1, 0)
+
+    def test_a_score_without_a_value_leaves_the_stored_one(self, db: Session, repo: HealthScoreRepository) -> None:
+        user = UserFactory()
+        repo.bulk_upsert(db, [self._readiness(user.id, "58")])
+        empty = self._readiness(user.id, "58").model_copy(update={"value": None})
+
+        written = repo.bulk_upsert(db, [empty])
+
+        assert self._stored(db, user.id) == (Decimal("58"), 50)
+        assert (written.inserted, written.updated) == (0, 0)
+
+    def test_empty(self, db: Session, repo: HealthScoreRepository) -> None:
+        written = repo.bulk_upsert(db, [])
+
+        assert (written.inserted, written.updated) == (0, 0)
+
+
 class TestProviderSleepScoreOfAReSentNight:
     """A provider sleep score sits at its night's end, which a re-sent night moves: one score per night stays."""
 
@@ -632,6 +699,14 @@ class TestProviderSleepScoreOfAReSentNight:
         self._write(db, user, self.START + timedelta(hours=8), 82)
 
         assert self._scores(db, user) == [(self.START + timedelta(hours=8), 82)]
+
+    def test_an_upsert_replaces_the_score_at_the_nights_end(self, db: Session) -> None:
+        user, _ = self._night(8)
+        self._write(db, user, self.START, 70)
+
+        HealthScoreRepository(HealthScore).bulk_upsert(db, [self._score(user, self.START + timedelta(hours=8), 80)])
+
+        assert self._scores(db, user) == [(self.START + timedelta(hours=8), 80)]
 
     def test_a_score_left_at_the_nights_start_gives_way(self, db: Session) -> None:
         user, _ = self._night(8)

@@ -11,12 +11,13 @@ from pytest_mock import MockerFixture
 from sqlalchemy.orm import Session
 
 from app.constants.sleep import SleepStageType
-from app.models import EventRecord, EventRecordAggregate, SeriesAggregate
+from app.models import EventRecord, EventRecordAggregate, HealthScore, SeriesAggregate
 from app.schemas.enums import SeriesType, get_series_type_id
 from app.schemas.providers.oura.imports import OuraMetJSON
 from app.services.providers.oura.coverage import ACTIVITY_SERIES
 from app.services.providers.oura.data_247 import Oura247Data
 from app.services.providers.oura.strategy import OuraStrategy
+from tests.factories import UserFactory
 
 
 class TestOura247SleepNormalization:
@@ -534,8 +535,6 @@ class TestOura247MetSeriesExpansion:
 
 
 def test_save_activity_data_mirrors_day_totals_but_not_met(db: Session) -> None:
-    from tests.factories import UserFactory
-
     data_247 = OuraStrategy().data_247
     assert isinstance(data_247, Oura247Data)
     user = UserFactory()
@@ -559,8 +558,6 @@ def test_save_activity_data_mirrors_day_totals_but_not_met(db: Session) -> None:
 
 
 def test_nightly_scalars_point_at_the_stored_sleep(db: Session) -> None:
-    from tests.factories import UserFactory
-
     data_247 = OuraStrategy().data_247
     assert isinstance(data_247, Oura247Data)
     user = UserFactory()
@@ -588,3 +585,26 @@ def test_nightly_scalars_point_at_the_stored_sleep(db: Session) -> None:
     assert {row.record_id for row in rows.values()} == {sleep.id}
     assert rows[get_series_type_id(SeriesType.respiratory_rate)].avg == Decimal("14.5")
     assert rows[get_series_type_id(SeriesType.resting_heart_rate)].avg == Decimal("48")
+
+
+@pytest.mark.parametrize("data_type", ["daily_readiness", "daily_sleep", "daily_activity"])
+def test_a_rescored_day_replaces_the_stored_score(db: Session, data_type: str) -> None:
+    """Oura re-scores a day under the same timestamp, e.g. after a second block of sleep."""
+    data_247 = OuraStrategy().data_247
+    user = UserFactory()
+
+    def save(score: int) -> None:
+        doc = {"id": "doc-1", "day": "2026-01-15", "score": score, "timestamp": "2026-01-15T00:00:00+01:00"}
+        if data_type == "daily_readiness":
+            data_247.save_readiness_data(db, user.id, data_247.normalize_readiness([doc], user.id))
+        elif data_type == "daily_sleep":
+            data_247.save_daily_sleep_scores(db, user.id, data_247.normalize_daily_sleep_scores([doc], user.id))
+        else:
+            data_247.save_activity_data(db, user.id, data_247.normalize_activity_samples([doc], user.id))
+
+    save(58)
+    save(73)
+
+    [stored] = db.query(HealthScore).filter(HealthScore.user_id == user.id).all()
+    db.refresh(stored)
+    assert stored.value == 73

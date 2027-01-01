@@ -216,6 +216,36 @@ class HealthScoreRepository(CrudRepository[HealthScore, HealthScoreCreate, Healt
         # Caller is responsible for commit — allows batching with other operations
         return WriteCounts(inserted, len(was_insert) - inserted)
 
+    def bulk_upsert(self, db_session: DbSession, creators: list[HealthScoreCreate]) -> WriteCounts:
+        """Bulk upsert health scores, replacing the stored score when one for the same time is sent again.
+
+        For a score the provider revises, e.g. Oura re-scoring a day after a second block of sleep.
+        Scores without a value are skipped. A score is counted as updated only if it changed, except a sleep score
+        at its night's end, which is replaced and counted as inserted. Not for scores linked to an event record:
+        those are also unique per record, which this doesn't resolve.
+        """
+        # The last of each key: ON CONFLICT DO UPDATE can't touch a row twice in one statement
+        latest = {
+            (c.user_id, c.provider, c.data_source_id, c.category, c.recorded_at): c
+            for c in creators
+            if c.value is not None
+        }
+        if not latest:
+            return WriteCounts(0, 0)
+
+        scores = self._replace_earlier_scores_of_the_nights(db_session, list(latest.values()))
+        stmt = insert(HealthScore).values([c.model_dump() for c in scores])
+        revised = ("value", "qualifier", "zone_offset", "components")
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["user_id", "provider", "data_source_id", "category", "recorded_at"],
+            set_={column: stmt.excluded[column] for column in revised},
+            where=or_(*(getattr(HealthScore, column).is_distinct_from(stmt.excluded[column]) for column in revised)),
+        ).returning(literal_column("xmax = 0"))
+        was_insert = db_session.execute(stmt).scalars().all()
+        inserted = sum(was_insert)
+        # Caller is responsible for commit — allows batching with other operations
+        return WriteCounts(inserted, len(was_insert) - inserted)
+
     def get_latest_by_category(
         self,
         db_session: DbSession,

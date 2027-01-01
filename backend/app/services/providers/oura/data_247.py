@@ -377,7 +377,7 @@ class Oura247Data(Base247DataTemplate):
         if samples:
             counts = timeseries_service.bulk_create_samples(db, samples)
         if health_scores:
-            counts += health_score_service.bulk_create(db, health_scores)
+            counts += health_score_service.bulk_upsert(db, health_scores)
         if samples or health_scores:
             db.commit()
         return counts
@@ -610,7 +610,7 @@ class Oura247Data(Base247DataTemplate):
         if samples:
             counts = timeseries_service.bulk_create_samples(db, samples)
         if health_scores:
-            counts += health_score_service.bulk_create(db, health_scores)
+            counts += health_score_service.bulk_upsert(db, health_scores)
         if samples or health_scores:
             db.commit()
         return counts
@@ -969,7 +969,7 @@ class Oura247Data(Base247DataTemplate):
         """Save daily sleep scores via health_score_service."""
         counts = WriteCounts(0, 0)
         if normalized:
-            counts = health_score_service.bulk_create(db, normalized)
+            counts = health_score_service.bulk_upsert(db, normalized)
             db.commit()
         return counts
 
