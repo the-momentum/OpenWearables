@@ -309,6 +309,7 @@ class DataSourceRepository(
                 known = sources.get(identity, SourceDetails())
                 sources[identity] = SourceDetails(
                     software_version=known.software_version or creator.software_version or None,
+                    original_source_name=creator.source,
                     reported_type=known.reported_type or creator.device_type or None,
                     device_manufacturer=known.device_manufacturer or creator.device_manufacturer or None,
                 )
