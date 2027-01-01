@@ -36,6 +36,9 @@ class HealthScoreService(
     def bulk_create_keeping_highest(self, db_session: DbSession, scores: list[HealthScoreCreate]) -> WriteCounts:
         return self.crud.bulk_create_keeping_highest(db_session, scores)
 
+    def bulk_upsert(self, db_session: DbSession, scores: list[HealthScoreCreate]) -> WriteCounts:
+        return self.crud.bulk_upsert(db_session, scores)
+
     def get_latest_by_category(
         self,
         db_session: DbSession,
