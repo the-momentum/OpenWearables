@@ -18,7 +18,9 @@ from app.constants.series_types.sdk import (
 from app.constants.sleep import SleepStageType
 from app.database import DbSession
 from app.integrations.redis_client import get_redis_client
+from app.integrations.rollup_queue import mark_dirty_days
 from app.models import EventRecord
+from app.repositories.event_record_repository import local_days
 from app.schemas.enums import DeviceType, EventCategory, HealthScoreCategory, ProviderName
 from app.schemas.model_crud.activities import (
     EventRecordCreate,
@@ -661,10 +663,16 @@ def finish_sleep(db_session: DbSession, user_id: str, state: SleepState) -> None
         end_time = state.end_time
         start_time = state.start_time
 
+    adjacent_zone = adjacent.zone_offset if adjacent is not None else None
     if adjacent is not None:
         # Expand the session window to cover both records.
         start_time = min(adjacent.start_datetime, start_time)
         end_time = max(adjacent.end_datetime, end_time)
+        if adjacent.data_source_id is not None and adjacent_zone is None and state.zone_offset is not None:
+            mark_dirty_days(
+                db_session,
+                local_days(adjacent.data_source_id, adjacent.start_datetime, adjacent.end_datetime, adjacent_zone),
+            )
 
         # Remove the old record before creating the merged one (cascade deletes detail).
         event_record_service.delete(db_session, adjacent.id)
@@ -687,7 +695,7 @@ def finish_sleep(db_session: DbSession, user_id: str, state: SleepState) -> None
         user_id=UUID(user_id),
         start_datetime=start_time,
         end_datetime=end_time,
-        zone_offset=state.zone_offset,
+        zone_offset=adjacent_zone or state.zone_offset,
         duration_seconds=int(total_duration),
         category=EventCategory.SLEEP,
         type="sleep_session",

@@ -243,3 +243,161 @@ class TestAppleXmlZoneOffsetSummaries:
         assert "2026-09-21" in by_date
         assert by_date["2026-09-21"]["steps"] == 600
         assert "2026-09-22" not in by_date
+
+    def test_reimport_fills_missing_zone_offset_on_workout_and_sleep(
+        self,
+        client: TestClient,
+        db: Session,
+        tmp_path: Path,
+    ) -> None:
+        """Issue #2257 repro: re-importing an XML fills null zone_offset on stored workouts and sleep."""
+        from app.models import SeriesSample
+
+        SeriesTypeDefinitionFactory.get_or_create_steps()
+        user = UserFactory()
+        api_key = ApiKeyFactory()
+
+        # 2026-09-22 07:00 +0900 == 2026-09-21 22:00 UTC: without zone_offset it buckets onto Sep 21.
+        xml_file = tmp_path / "export_japan.xml"
+        xml_file.write_bytes(
+            b"""<?xml version="1.0" encoding="UTF-8"?>
+<HealthData locale="ja_JP">
+ <Record type="HKQuantityTypeIdentifierStepCount" sourceName="iPhone" unit="count"
+  startDate="2026-09-22 00:30:00 +0900" endDate="2026-09-22 00:40:00 +0900" value="500"/>
+ <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="Apple Watch"
+  startDate="2026-09-21 23:00:00 +0900" endDate="2026-09-22 07:00:00 +0900"
+  value="HKCategoryValueSleepAnalysisAsleepCore"/>
+ <Workout workoutActivityType="HKWorkoutActivityTypeRunning" duration="30" durationUnit="min" sourceName="Apple Watch"
+  startDate="2026-09-22 01:00:00 +0900" endDate="2026-09-22 01:30:00 +0900"/>
+</HealthData>
+"""
+        )
+
+        # First import, then clear zone_offset to simulate records imported before #2200.
+        _import_xml_data(db, str(xml_file), str(user.id))
+        source_ids = [s.id for s in db.query(DataSource).filter(DataSource.user_id == user.id).all()]
+        db.query(EventRecord).filter(EventRecord.data_source_id.in_(source_ids)).update(
+            {"zone_offset": None}, synchronize_session=False
+        )
+        db.query(SeriesSample).filter(SeriesSample.user_short_id == user.short_id).update(
+            {"zone_offset": None}, synchronize_session=False
+        )
+        db.commit()
+        db.expire_all()
+        roll_up_everything(db)
+
+        pre_sleep = client.get(
+            f"/api/v1/users/{user.id}/summaries/sleep",
+            headers=api_key_headers(api_key.plain_key),
+            params={"start_date": "2026-09-21", "end_date": "2026-09-22"},
+        )
+        assert pre_sleep.status_code == 200
+        assert [row["date"] for row in pre_sleep.json()["data"]] == ["2026-09-21"]
+
+        # Re-importing the same XML must populate zone_offset="+09:00" on workout and sleep too.
+        _import_xml_data(db, str(xml_file), str(user.id))
+        roll_up_everything(db)
+
+        events = (
+            db.query(EventRecord)
+            .join(DataSource, EventRecord.data_source_id == DataSource.id)
+            .filter(DataSource.user_id == user.id)
+            .all()
+        )
+        workouts = [e for e in events if e.category == EventCategory.WORKOUT]
+        sleeps = [e for e in events if e.category == EventCategory.SLEEP]
+        assert len(workouts) == 1
+        assert workouts[0].zone_offset == "+09:00"
+        assert len(sleeps) == 1
+        assert sleeps[0].zone_offset == "+09:00"
+
+        post_sleep = client.get(
+            f"/api/v1/users/{user.id}/summaries/sleep",
+            headers=api_key_headers(api_key.plain_key),
+            params={"start_date": "2026-09-21", "end_date": "2026-09-22"},
+        )
+        assert post_sleep.status_code == 200
+        assert [row["date"] for row in post_sleep.json()["data"]] == ["2026-09-22"]
+
+        post_activity = client.get(
+            f"/api/v1/users/{user.id}/summaries/activity",
+            headers=api_key_headers(api_key.plain_key),
+            params={"start_date": "2026-09-21", "end_date": "2026-09-22"},
+        )
+        assert post_activity.status_code == 200
+        by_date = {row["date"]: row for row in post_activity.json()["data"]}
+        assert "2026-09-22" in by_date
+        assert by_date["2026-09-22"]["steps"] == 500
+        assert "2026-09-21" not in by_date
+
+    def test_reimport_with_device_tag_fills_null_and_preserves_existing_offset(
+        self,
+        db: Session,
+        tmp_path: Path,
+    ) -> None:
+        """Re-importing XML with device metadata fills null zone_offset and never overwrites a set offset."""
+        user = UserFactory()
+        device = (
+            "&lt;&lt;HKDevice: 0x1&gt;, name:Apple Watch, manufacturer:Apple Inc., "
+            "model:Watch, hardware:Watch6,12, software:26.2&gt;"
+        )
+
+        def write_export(name: str, offset: str) -> Path:
+            p = tmp_path / name
+            p.write_bytes(
+                f"""<?xml version="1.0" encoding="UTF-8"?>
+<HealthData locale="ja_JP">
+ <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="Apple Watch" device="{device}"
+  startDate="2026-09-21 23:00:00 {offset}" endDate="2026-09-22 07:00:00 {offset}"
+  value="HKCategoryValueSleepAnalysisAsleepCore"/>
+ <Workout workoutActivityType="HKWorkoutActivityTypeRunning" duration="30" durationUnit="min"
+  sourceName="Apple Watch" device="{device}"
+  startDate="2026-09-22 01:00:00 {offset}" endDate="2026-09-22 01:30:00 {offset}"/>
+</HealthData>
+""".encode()
+            )
+            return p
+
+        export_plus_09 = write_export("export_0900.xml", "+0900")
+        _import_xml_data(db, str(export_plus_09), str(user.id))
+        source_ids = [s.id for s in db.query(DataSource).filter(DataSource.user_id == user.id).all()]
+        db.query(EventRecord).filter(EventRecord.data_source_id.in_(source_ids)).update(
+            {"zone_offset": None}, synchronize_session=False
+        )
+        db.commit()
+        db.expire_all()
+
+        _import_xml_data(db, str(export_plus_09), str(user.id))
+        events = (
+            db.query(EventRecord)
+            .join(DataSource, EventRecord.data_source_id == DataSource.id)
+            .filter(DataSource.user_id == user.id)
+            .all()
+        )
+        assert len(events) == 2
+        assert all(e.zone_offset == "+09:00" for e in events)
+
+        # Re-importing the same UTC instants with a different offset must not overwrite "+09:00".
+        export_same_utc_other_tz = tmp_path / "export_0200.xml"
+        export_same_utc_other_tz.write_bytes(
+            f"""<?xml version="1.0" encoding="UTF-8"?>
+<HealthData locale="en_US">
+ <Record type="HKCategoryTypeIdentifierSleepAnalysis" sourceName="Apple Watch" device="{device}"
+  startDate="2026-09-21 16:00:00 +0200" endDate="2026-09-22 00:00:00 +0200"
+  value="HKCategoryValueSleepAnalysisAsleepCore"/>
+ <Workout workoutActivityType="HKWorkoutActivityTypeRunning" duration="30" durationUnit="min"
+  sourceName="Apple Watch" device="{device}"
+  startDate="2026-09-21 18:00:00 +0200" endDate="2026-09-21 18:30:00 +0200"/>
+</HealthData>
+""".encode()
+        )
+        _import_xml_data(db, str(export_same_utc_other_tz), str(user.id))
+        db.expire_all()
+        events = (
+            db.query(EventRecord)
+            .join(DataSource, EventRecord.data_source_id == DataSource.id)
+            .filter(DataSource.user_id == user.id)
+            .all()
+        )
+        assert len(events) == 2
+        assert all(e.zone_offset == "+09:00" for e in events)

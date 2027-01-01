@@ -400,7 +400,7 @@ class EventRecordService(
                 device=record.device_model,
                 start_time=result.start_datetime.isoformat(),
                 end_time=result.end_datetime.isoformat(),
-                zone_offset=record.zone_offset,
+                zone_offset=result.zone_offset,
                 duration_seconds=result.duration_seconds,
                 efficiency_percent=float(eff) if eff is not None else None,
                 stages={
@@ -624,6 +624,7 @@ class EventRecordService(
             )
 
             if same_window:
+                self.crud.fill_missing_zone_offset(db_session, adjacent, record.zone_offset)
                 self.event_record_detail_repo.delete_by_record_id(db_session, adjacent.id, EventCategory.SLEEP)
                 self.event_record_detail_repo.create_and_flush(
                     db_session,
@@ -633,12 +634,24 @@ class EventRecordService(
                 db_session.commit()
                 return adjacent, False, detail
 
+            effective_zone = adjacent.zone_offset or record.zone_offset
+            if adjacent.zone_offset is None and effective_zone is not None and adjacent.data_source_id is not None:
+                mark_dirty_days(
+                    db_session,
+                    local_days(
+                        adjacent.data_source_id,
+                        adjacent.start_datetime,
+                        adjacent.end_datetime,
+                        adjacent.zone_offset,
+                    ),
+                )
             record = record.model_copy(
                 update={
                     "id": uuid4(),
                     "start_datetime": merged_start,
                     "end_datetime": merged_end,
                     "duration_seconds": int((merged_end - merged_start).total_seconds()),
+                    "zone_offset": effective_zone,
                 }
             )
             created_record = self.crud.create_and_flush(db_session, record)
