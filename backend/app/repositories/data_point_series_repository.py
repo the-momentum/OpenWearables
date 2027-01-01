@@ -87,7 +87,6 @@ from app.schemas.model_crud.activities import (
     TimeSeriesSampleUpdate,
 )
 from app.schemas.responses.activity import (
-    ActiveMinutesResult,
     IntensityMinutesResult,
 )
 from app.schemas.sync_status import DataTypeKind
@@ -1457,103 +1456,6 @@ class DataPointSeriesRepository(
             local_date >= cast(start_date, Date),
             local_date < cast(end_date, Date),
         ]
-
-    def get_daily_active_minutes(
-        self,
-        db_session: DbSession,
-        user_id: UUID,
-        start_date: datetime,
-        end_date: datetime,
-        active_threshold: int = 30,
-    ) -> list[ActiveMinutesResult]:
-        """Get daily active/sedentary minutes from step data.
-
-        Buckets step data by minute and counts:
-        - active_minutes: minutes with steps >= threshold
-        - tracked_minutes: total minutes with any step data
-        - sedentary_minutes: tracked_minutes - active_minutes
-
-        Args:
-            active_threshold: Steps per minute to be considered "active" (default: 30)
-
-        Returns list of dicts with keys:
-        - activity_date, source, device_model
-        - active_minutes, tracked_minutes, sedentary_minutes
-        """
-        key = series_key(db_session)
-        steps_id = get_series_type_id(SeriesType.steps)
-
-        local_date = cast(
-            self.model.recorded_at + cast(func.coalesce(self.model.zone_offset, "+00:00"), Interval),
-            Date,
-        )
-
-        # Create minute bucket expression using literal 'minute' text
-        minute_trunc = func.date_trunc(literal_column("'minute'"), self.model.recorded_at)
-
-        # Subquery: bucket step data by minute and sum steps per minute
-        minute_bucket = (
-            db_session.query(
-                local_date.label("activity_date"),
-                DataSource.source,
-                DataSource.device_model,
-                minute_trunc.label("minute_bucket"),
-                func.sum(self.model.value).label("steps_in_minute"),
-            )
-            .join(DataSource, key.of_source())
-            .filter(
-                DataSource.user_id == user_id,
-                *self._local_day_window(local_date, start_date, end_date),
-                key.type_id == steps_id,
-            )
-            .group_by(
-                local_date,
-                DataSource.source,
-                DataSource.device_model,
-                minute_trunc,
-            )
-            .subquery()
-        )
-
-        # Main query: aggregate minute buckets to get daily active/tracked counts
-        results = (
-            db_session.query(
-                minute_bucket.c.activity_date,
-                minute_bucket.c.source,
-                minute_bucket.c.device_model,
-                # Count minutes where steps >= threshold (active)
-                func.sum(case((minute_bucket.c.steps_in_minute >= active_threshold, 1), else_=0)).label(
-                    "active_minutes"
-                ),
-                # Count all tracked minutes
-                func.count(minute_bucket.c.minute_bucket).label("tracked_minutes"),
-            )
-            .group_by(
-                minute_bucket.c.activity_date,
-                minute_bucket.c.source,
-                minute_bucket.c.device_model,
-            )
-            .order_by(asc(minute_bucket.c.activity_date))
-            .all()
-        )
-
-        aggregates: list[ActiveMinutesResult] = []
-        for row in results:
-            active = int(row.active_minutes) if row.active_minutes else 0
-            tracked = int(row.tracked_minutes) if row.tracked_minutes else 0
-            sedentary = tracked - active
-
-            aggregates.append(
-                {
-                    "activity_date": row.activity_date,
-                    "source": row.source,
-                    "device_model": row.device_model,
-                    "active_minutes": active,
-                    "tracked_minutes": tracked,
-                    "sedentary_minutes": sedentary,
-                }
-            )
-        return aggregates
 
     def get_daily_intensity_minutes(
         self,

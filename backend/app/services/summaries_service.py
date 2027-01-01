@@ -9,7 +9,6 @@ from app.database import DbSession
 from app.models import DataSource, EventRecord, HealthScore, SeriesSample, User
 from app.repositories import DataSourceRepository, EventRecordRepository
 from app.repositories.data_point_series_repository import (
-    ActiveMinutesResult,
     DataPointSeriesRepository,
     IntensityMinutesResult,
 )
@@ -63,7 +62,6 @@ logger = get_logger(__name__)
 
 # Activity summary constants
 DEFAULT_MAX_HR = 190  # Assumes ~30 years old when birth_date unavailable
-ACTIVE_STEPS_THRESHOLD = 30  # Steps per minute to be considered "active"
 METERS_PER_FLOOR = 3.0  # Standard floor height for floors_climbed calculation
 
 # HR zone percentages (as fraction of max HR)
@@ -452,7 +450,7 @@ class SummariesService:
         - Elevation (from workouts total_elevation_gain)
         - Floors (from flights_climbed time-series OR elevation)
         - Heart rate stats (avg, max, min)
-        - Active/sedentary minutes (based on step threshold)
+        - Active minutes (provider-reported active time)
         - Intensity minutes (HR zones using max HR = 220 - age):
           light 50-63%, moderate 64-76%, vigorous 77-93%
         """
@@ -508,17 +506,6 @@ class SummariesService:
             key = (wa["workout_date"], wa["provider"], wa["source"], wa.get("device_model"))
             workout_lookup[key] = wa
 
-        # Get active/sedentary minutes from step data
-        activity_minutes = self.data_point_repo.get_daily_active_minutes(
-            db_session, user_id, page_start, page_end, active_threshold=ACTIVE_STEPS_THRESHOLD
-        )
-
-        # Build lookup for activity minutes
-        activity_lookup: dict[tuple, ActiveMinutesResult] = {}
-        for am in activity_minutes:
-            key = (am["activity_date"], am["source"], am.get("device_model"))
-            activity_lookup[key] = am
-
         # Get intensity minutes from HR data
         # Calculate HR zone thresholds based on user's max HR (220 - age)
         max_hr = self._get_user_max_hr(db_session, user_id, start_date)
@@ -548,7 +535,6 @@ class SummariesService:
             workout_data = workout_lookup.get(
                 (result["activity_date"], result.get("provider"), result["source"], result.get("device_model")), {}
             )
-            activity_data = activity_lookup.get(result_key, {})
             intensity_data = intensity_lookup.get(result_key, {})
 
             # Get elevation from workouts
@@ -587,15 +573,6 @@ class SummariesService:
             if total_cal is None and active_cal is not None and basal_cal is not None:
                 total_cal = active_cal + basal_cal
 
-            # Active minutes: prefer the provider-reported daily active time (Garmin
-            # activeTimeInSeconds, Oura high+medium+low activity time, Polar active_duration).
-            # Fall back to the step-threshold heuristic only when the provider doesn't report it.
-            # Sedentary stays on the step-threshold path (no cross-provider source yet).
-            active_mins = result.get("active_time_minutes")
-            if active_mins is None:
-                active_mins = activity_data.get("active_minutes")
-            sedentary_mins = activity_data.get("sedentary_minutes")
-
             # Get intensity minutes from HR data
             intensity_mins = None
             if intensity_data:
@@ -622,8 +599,7 @@ class SummariesService:
                 elevation_meters=elevation_meters,
                 active_calories_kcal=active_cal,
                 total_calories_kcal=total_cal,
-                active_minutes=active_mins,
-                sedentary_minutes=sedentary_mins,
+                active_minutes=result.get("active_time_minutes"),
                 intensity_minutes=intensity_mins,
                 heart_rate=hr_stats,
             )

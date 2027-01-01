@@ -1,5 +1,4 @@
 from .data_point_responses import (
-    ActiveMinutesResult,
     ActivityAggregateResult,
     IntensityMinutesResult,
     SeriesStats,
@@ -38,7 +37,6 @@ __all__ = [
     "SeriesStats",
     "TimeSeriesSample",
     "ActivityAggregateResult",
-    "ActiveMinutesResult",
     "IntensityMinutesResult",
     # Events
     "Workout",

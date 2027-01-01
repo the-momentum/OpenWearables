@@ -93,6 +93,7 @@ async def get_activity_summary(
           provider's reported total when available, otherwise active + basal calories when
           both are reported; null otherwise. Providers without an active/basal split (e.g. Whoop)
           report only the total, so their active_calories_kcal is null.
+        - active_minutes is the active time the provider reports; null when it reports none.
         - intensity_minutes categorize activity by heart rate zones:
           light (zone 1-2), moderate (zone 3), vigorous (zone 4-5).
         - The 'source' field indicates which wearable provided the data (garmin, whoop, etc.)

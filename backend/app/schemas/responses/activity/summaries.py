@@ -51,9 +51,11 @@ class ActivitySummary(BaseModel):
         ),
         example=2150.0,
     )
-    # Duration metrics (based on step threshold)
-    active_minutes: int | None = Field(None, description="Minutes with activity above threshold", example=60)
-    sedentary_minutes: int | None = Field(None, description="Minutes with minimal activity", example=480)
+    # Duration metrics
+    active_minutes: int | None = Field(
+        None, description="Active time reported by the provider; null when it reports none", example=60
+    )
+    sedentary_minutes: int | None = Field(None, description="Always null, no provider value is stored yet")
     # Intensity metrics (based on HR zones)
     intensity_minutes: IntensityMinutes | None = None
     # Heart rate aggregates

@@ -735,10 +735,9 @@ class TestActivitySummaryEndpoint:
         assert activity["heart_rate"]["max_bpm"] == 130
         assert activity["heart_rate"]["min_bpm"] == 75
 
-        # Active/sedentary based on step threshold (30 steps/min)
-        # 8500 steps in one minute bucket -> 1 active minute
-        assert activity["active_minutes"] == 1
-        assert activity["sedentary_minutes"] == 0
+        # No provider-reported active time, and steps don't stand in for it
+        assert activity["active_minutes"] is None
+        assert activity["sedentary_minutes"] is None
 
         # Intensity based on HR zones (using default max HR 190)
         # HR values: 75 (below light), 130 (moderate: 122-144)
@@ -747,14 +746,13 @@ class TestActivitySummaryEndpoint:
         assert activity["intensity_minutes"] is not None
         assert activity["intensity_minutes"]["moderate"] == 1
 
-    def test_active_minutes_prefers_provider_active_time(self, client: TestClient, db: Session) -> None:
-        """Provider-reported active_time wins over the step-threshold heuristic."""
+    def test_active_minutes_are_the_provider_active_time(self, client: TestClient, db: Session) -> None:
+        """Active minutes come from the provider, not from the day's steps."""
         user = UserFactory()
         mapping = DataSourceFactory(user=user, source=ProviderName.GARMIN)
         steps_type = SeriesTypeDefinitionFactory.get_or_create_steps()
 
         base_time = datetime(2025, 12, 26, 8, 0, 0, tzinfo=timezone.utc)
-        # One intraday step row -> the step-threshold heuristic would yield active_minutes == 1.
         DataPointSeriesFactory(mapping=mapping, series_type=steps_type, value=Decimal("8500"), recorded_at=base_time)
         roll_up_everything(db)
         # Provider-reported active time for the day.
@@ -768,33 +766,7 @@ class TestActivitySummaryEndpoint:
 
         assert response.status_code == 200
         activity = response.json()["data"][0]
-        # Uses the provider active time (312), not the step-threshold fallback (1).
         assert activity["active_minutes"] == 312
-
-    def test_active_minutes_falls_back_to_step_threshold(self, client: TestClient, db: Session) -> None:
-        """Without provider active_time, active_minutes uses the step-threshold heuristic."""
-        user = UserFactory()
-        mapping = DataSourceFactory(user=user, source=ProviderName.GARMIN)
-        steps_type = SeriesTypeDefinitionFactory.get_or_create_steps()
-
-        base_time = datetime(2025, 12, 26, 8, 0, 0, tzinfo=timezone.utc)
-        # Two distinct minute buckets, each >= 30 steps -> 2 active minutes via fallback.
-        DataPointSeriesFactory(mapping=mapping, series_type=steps_type, value=Decimal("100"), recorded_at=base_time)
-        DataPointSeriesFactory(
-            mapping=mapping, series_type=steps_type, value=Decimal("200"), recorded_at=base_time + timedelta(minutes=5)
-        )
-
-        roll_up_everything(db)
-
-        response = client.get(
-            f"/api/v1/users/{user.id}/summaries/activity",
-            headers=api_key_headers(ApiKeyFactory().plain_key),
-            params={"start_date": "2025-12-25T00:00:00Z", "end_date": "2025-12-27T00:00:00Z"},
-        )
-
-        assert response.status_code == 200
-        activity = response.json()["data"][0]
-        assert activity["active_minutes"] == 2
 
     def test_get_activity_summary_multiple_days(self, client: TestClient, db: Session) -> None:
         """Test activity summary returns data grouped by day."""
@@ -939,73 +911,6 @@ class TestActivitySummaryEndpoint:
         assert activity["floors_climbed"] == 25
         # elevation_meters should still show the raw value
         assert activity["elevation_meters"] == 90.0
-
-    def test_get_activity_summary_with_active_sedentary_minutes(self, client: TestClient, db: Session) -> None:
-        """Test activity summary calculates active/sedentary minutes from step data."""
-        user = UserFactory()
-        mapping = DataSourceFactory(user=user, source="apple")
-        steps_type = SeriesTypeDefinitionFactory.get_or_create_steps()
-
-        # Create step data at minute intervals
-        # Active minutes: 3 minutes with >= 30 steps
-        # Sedentary minutes: 2 minutes with < 30 steps
-        base_time = datetime(2025, 12, 26, 9, 0, 0, tzinfo=timezone.utc)
-
-        # Minute 1: 50 steps (active)
-        DataPointSeriesFactory(
-            mapping=mapping,
-            series_type=steps_type,
-            value=Decimal("50"),
-            recorded_at=base_time,
-        )
-        # Minute 2: 10 steps (sedentary)
-        DataPointSeriesFactory(
-            mapping=mapping,
-            series_type=steps_type,
-            value=Decimal("10"),
-            recorded_at=base_time + timedelta(minutes=1),
-        )
-        # Minute 3: 45 steps (active)
-        DataPointSeriesFactory(
-            mapping=mapping,
-            series_type=steps_type,
-            value=Decimal("45"),
-            recorded_at=base_time + timedelta(minutes=2),
-        )
-        # Minute 4: 5 steps (sedentary)
-        DataPointSeriesFactory(
-            mapping=mapping,
-            series_type=steps_type,
-            value=Decimal("5"),
-            recorded_at=base_time + timedelta(minutes=3),
-        )
-        # Minute 5: 60 steps (active)
-        DataPointSeriesFactory(
-            mapping=mapping,
-            series_type=steps_type,
-            value=Decimal("60"),
-            recorded_at=base_time + timedelta(minutes=4),
-        )
-
-        api_key = ApiKeyFactory()
-        roll_up_everything(db)
-        response = client.get(
-            f"/api/v1/users/{user.id}/summaries/activity",
-            headers=api_key_headers(api_key.plain_key),
-            params={"start_date": "2025-12-25T00:00:00Z", "end_date": "2025-12-27T00:00:00Z"},
-        )
-
-        assert response.status_code == 200
-        data = response.json()
-        assert len(data["data"]) == 1
-
-        activity = data["data"][0]
-        # 3 minutes with >= 30 steps (50, 45, 60)
-        assert activity["active_minutes"] == 3
-        # 2 minutes with < 30 steps (10, 5)
-        assert activity["sedentary_minutes"] == 2
-        # Total steps: 50 + 10 + 45 + 5 + 60 = 170
-        assert activity["steps"] == 170
 
     def test_get_activity_summary_with_intensity_minutes(self, client: TestClient, db: Session) -> None:
         """Test activity summary calculates intensity minutes from HR data.
