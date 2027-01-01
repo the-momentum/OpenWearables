@@ -23,10 +23,12 @@ from sqlalchemy import (
     select,
     text,
     tuple_,
+    update,
 )
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Query, defer, selectinload
+from sqlalchemy.orm.util import identity_key
 
 from app.config import settings
 from app.constants.devices_map.device_types import APPLE_SOURCE_APP_PREFIX, is_apple_own_source
@@ -104,6 +106,23 @@ _NIGHT_FROM_SAMPLES = {
     """)
     for key in SeriesKey
 }
+
+_FILL_MISSING_ZONE_OFFSETS = text(f"""
+    UPDATE event_record AS er
+    SET zone_offset = v.zone_offset
+    FROM unnest(
+        CAST(:source_ids AS uuid[]),
+        CAST(:starts AS timestamptz[]),
+        CAST(:ends AS timestamptz[]),
+        CAST(:offsets AS varchar[])
+    ) AS v(data_source_id, start_datetime, end_datetime, zone_offset)
+    WHERE er.data_source_id = v.data_source_id
+      AND er.start_datetime = v.start_datetime
+      AND er.end_datetime = v.end_datetime
+      AND {TIME_KEYED_WHERE}
+      AND er.zone_offset IS NULL
+    RETURNING er.id, er.data_source_id, er.start_datetime, er.end_datetime, er.zone_offset
+""")
 
 # A night's physiology in a sleep summary, by the key its row carries.
 _SLEEP_PHYSIOLOGY = {
@@ -389,13 +408,21 @@ class EventRecordRepository(
         """Fill in a missing zone_offset on an existing record and queue its old and new local days."""
         if record.zone_offset is not None or zone_offset is None:
             return False
-        old_days = local_days(record.data_source_id, record.start_datetime, record.end_datetime, record.zone_offset)
-        record.zone_offset = zone_offset
-        db_session.flush()
+        updated_id = db_session.execute(
+            update(EventRecord)
+            .where(EventRecord.id == record.id, EventRecord.zone_offset.is_(None))
+            .values(zone_offset=zone_offset)
+            .returning(EventRecord.id)
+            .execution_options(synchronize_session=False)
+        ).scalar_one_or_none()
+        if updated_id is None:
+            db_session.expire(record, ["zone_offset"])
+            return False
+        db_session.refresh(record, ["zone_offset"])
         mark_dirty_days(
             db_session,
             [
-                *old_days,
+                *local_days(record.data_source_id, record.start_datetime, record.end_datetime, None),
                 *local_days(record.data_source_id, record.start_datetime, record.end_datetime, zone_offset),
             ],
         )
@@ -406,7 +433,7 @@ class EventRecordRepository(
     ) -> None:
         """Fill in missing zone_offsets for time-keyed rows that conflicted in bulk_create."""
         conflicted = {
-            (v["data_source_id"], v["start_datetime"], v["end_datetime"]): v["zone_offset"]
+            (v["data_source_id"], as_utc(v["start_datetime"]), as_utc(v["end_datetime"])): v["zone_offset"]
             for v in values_list
             if v["id"] not in inserted_ids
             and v["zone_offset"] is not None
@@ -415,30 +442,25 @@ class EventRecordRepository(
         if not conflicted:
             return
 
-        keys = list(conflicted)
+        entries = sorted(conflicted.items(), key=lambda item: item[0])
         dirty: list[tuple[UUID, date]] = []
-        for i in range(0, len(keys), 2_000):
-            key_chunk = keys[i : i + 2_000]
-            rows = (
-                db_session.query(self.model)
-                .filter(
-                    tuple_(
-                        self.model.data_source_id,
-                        self.model.start_datetime,
-                        self.model.end_datetime,
-                    ).in_(key_chunk),
-                    self.model.category.not_in(EXTERNAL_ID_KEYED_CATEGORIES),
-                    self.model.zone_offset.is_(None),
-                )
-                .all()
-            )
-            for row in rows:
-                new_offset = conflicted[(row.data_source_id, row.start_datetime, row.end_datetime)]
-                dirty.extend(local_days(row.data_source_id, row.start_datetime, row.end_datetime, row.zone_offset))
-                row.zone_offset = new_offset
-                dirty.extend(local_days(row.data_source_id, row.start_datetime, row.end_datetime, new_offset))
+        for i in range(0, len(entries), 2_000):
+            chunk = entries[i : i + 2_000]
+            updated = db_session.execute(
+                _FILL_MISSING_ZONE_OFFSETS,
+                {
+                    "source_ids": [key[0] for key, _ in chunk],
+                    "starts": [key[1] for key, _ in chunk],
+                    "ends": [key[2] for key, _ in chunk],
+                    "offsets": [offset for _, offset in chunk],
+                },
+            ).all()
+            for row_id, source_id, start, end, new_offset in updated:
+                dirty.extend(local_days(source_id, start, end, None))
+                dirty.extend(local_days(source_id, start, end, new_offset))
+                if cached := db_session.identity_map.get(identity_key(self.model, (row_id,))):
+                    db_session.expire(cached, ["zone_offset"])
         if dirty:
-            db_session.flush()
             mark_dirty_days(db_session, dirty)
 
     def create(self, db_session: DbSession, creator: EventRecordCreate) -> EventRecord:
@@ -1841,5 +1863,5 @@ def local_days(source_id: UUID, start: datetime, end: datetime, zone_offset: str
     """The local days an event starts and ends on: rolling either up recomputes the event's own rows (a day's
     rollup reaches every session overlapping it), and no day row depends on an event. Every day in between
     would queue a 28-day cycle, or a span sent by mistake, a day at a time."""
-    first, last = local_date(start, zone_offset), local_date(end, zone_offset)
+    first, last = local_date(as_utc(start), zone_offset), local_date(as_utc(end), zone_offset)
     return [(source_id, day) for day in sorted({first, last})]

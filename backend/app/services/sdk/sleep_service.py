@@ -695,7 +695,7 @@ def finish_sleep(db_session: DbSession, user_id: str, state: SleepState) -> None
         user_id=UUID(user_id),
         start_datetime=start_time,
         end_datetime=end_time,
-        zone_offset=state.zone_offset or adjacent_zone,
+        zone_offset=adjacent_zone or state.zone_offset,
         duration_seconds=int(total_duration),
         category=EventCategory.SLEEP,
         type="sleep_session",

@@ -1642,6 +1642,34 @@ class TestCreateOrMergeSleep:
         assert kept.id == stored.id
         assert kept.zone_offset == "+09:00"
 
+    def test_widening_merge_preserves_stored_zone_offset_and_reports_it_to_webhook(self, db: Session) -> None:
+        """Widening an existing sleep keeps its stored zone_offset and emits that offset in the webhook."""
+        data_source = DataSourceFactory(provider=ProviderName.APPLE, source="apple_health_xml")
+        first = self._record(data_source, self._dt(23, day=20), self._dt(3, day=21), zone_offset="+09:00")
+        event_record_service.create_or_merge_sleep(
+            db, data_source.user_id, first, self._detail(first.id), self.THRESHOLD
+        )
+
+        # Incoming segment with a different offset must not overwrite "+09:00".
+        second = self._record(data_source, self._dt(3, 10, day=21), self._dt(5, day=21), zone_offset="+02:00")
+        with patch("app.services.event_record_service.on_sleep_created", autospec=True) as mock_sleep:
+            widened = event_record_service.create_or_merge_sleep(
+                db, data_source.user_id, second, self._detail(second.id), self.THRESHOLD
+            )
+        assert widened.zone_offset == "+09:00"
+        mock_sleep.assert_called_once()
+        assert mock_sleep.call_args.kwargs["zone_offset"] == "+09:00"
+
+        # Incoming segment with None must still report the persisted "+09:00" in the webhook.
+        third = self._record(data_source, self._dt(5, 10, day=21), self._dt(7, day=21), zone_offset=None)
+        with patch("app.services.event_record_service.on_sleep_created", autospec=True) as mock_sleep:
+            widened_again = event_record_service.create_or_merge_sleep(
+                db, data_source.user_id, third, self._detail(third.id), self.THRESHOLD
+            )
+        assert widened_again.zone_offset == "+09:00"
+        mock_sleep.assert_called_once()
+        assert mock_sleep.call_args.kwargs["zone_offset"] == "+09:00"
+
 
 class TestGetSleepSessions:
     """Test get_sleep_sessions response fields."""

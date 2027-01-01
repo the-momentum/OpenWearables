@@ -1137,6 +1137,100 @@ class TestHistoricalBulkUploadMerging:
         assert SleepStageType.DEEP in stage_types
         assert SleepStageType.REM in stage_types
 
+    def test_adjacent_merge_preserves_existing_zone_offset(self, mocker: MockerFixture, db: Session) -> None:
+        """finish_sleep preserves a stored adjacent session's zone_offset instead of overwriting it."""
+        mock_event_service = mocker.patch("app.services.sdk.sleep_service.event_record_service", autospec=True)
+        mocker.patch("app.services.sdk.sleep_service.delete_sleep_state", autospec=True)
+        mocker.patch("app.services.sdk.sleep_service._save_provider_sleep_score", autospec=True)
+
+        user_id = str(uuid4())
+        mock_adjacent = EventRecord()
+        mock_adjacent.id = uuid4()
+        mock_adjacent.data_source_id = uuid4()
+        mock_adjacent.start_datetime = _dt("2026-03-22T23:00:00Z")
+        mock_adjacent.end_datetime = _dt("2026-03-23T01:00:00Z")
+        mock_adjacent.zone_offset = "+09:00"
+        mock_adjacent.sleep_detail = SleepDetails(sleep_stages=[])
+        mock_event_service.find_adjacent_sleep_record.return_value = mock_adjacent
+
+        created_mock = EventRecord()
+        created_mock.id = uuid4()
+        mock_event_service.create.return_value = created_mock
+
+        state = SleepState(
+            uuid=str(uuid4()),
+            source_name="Apple Watch",
+            provider="apple",
+            zone_offset="+02:00",
+            start_time=_dt("2026-03-23T01:00:00Z"),
+            end_time=_dt("2026-03-23T06:00:00Z"),
+            last_start_timestamp=_dt("2026-03-23T01:00:00Z"),
+            last_end_timestamp=_dt("2026-03-23T06:00:00Z"),
+            stages=[
+                SleepStateStage(
+                    stage=SleepStageType.LIGHT,
+                    start_time=_dt("2026-03-23T01:00:00Z"),
+                    end_time=_dt("2026-03-23T06:00:00Z"),
+                ),
+            ],
+        )
+
+        finish_sleep(db, user_id, state)
+
+        created_record: EventRecordCreate = mock_event_service.create.call_args[0][1]
+        assert created_record.zone_offset == "+09:00"
+
+    def test_adjacent_merge_fills_missing_zone_offset_and_marks_old_days_dirty(
+        self, mocker: MockerFixture, db: Session
+    ) -> None:
+        """finish_sleep backfills a missing adjacent zone_offset from state and queues old UTC days."""
+        mock_event_service = mocker.patch("app.services.sdk.sleep_service.event_record_service", autospec=True)
+        mocker.patch("app.services.sdk.sleep_service.delete_sleep_state", autospec=True)
+        mocker.patch("app.services.sdk.sleep_service._save_provider_sleep_score", autospec=True)
+        mock_mark_dirty = mocker.patch("app.services.sdk.sleep_service.mark_dirty_days", autospec=True)
+
+        user_id = str(uuid4())
+        source_id = uuid4()
+        mock_adjacent = EventRecord()
+        mock_adjacent.id = uuid4()
+        mock_adjacent.data_source_id = source_id
+        mock_adjacent.start_datetime = _dt("2026-03-22T23:00:00Z")
+        mock_adjacent.end_datetime = _dt("2026-03-23T01:00:00Z")
+        mock_adjacent.zone_offset = None
+        mock_adjacent.sleep_detail = SleepDetails(sleep_stages=[])
+        mock_event_service.find_adjacent_sleep_record.return_value = mock_adjacent
+
+        created_mock = EventRecord()
+        created_mock.id = uuid4()
+        mock_event_service.create.return_value = created_mock
+
+        state = SleepState(
+            uuid=str(uuid4()),
+            source_name="Apple Watch",
+            provider="apple",
+            zone_offset="+09:00",
+            start_time=_dt("2026-03-23T01:00:00Z"),
+            end_time=_dt("2026-03-23T06:00:00Z"),
+            last_start_timestamp=_dt("2026-03-23T01:00:00Z"),
+            last_end_timestamp=_dt("2026-03-23T06:00:00Z"),
+            stages=[
+                SleepStateStage(
+                    stage=SleepStageType.LIGHT,
+                    start_time=_dt("2026-03-23T01:00:00Z"),
+                    end_time=_dt("2026-03-23T06:00:00Z"),
+                ),
+            ],
+        )
+
+        finish_sleep(db, user_id, state)
+
+        created_record: EventRecordCreate = mock_event_service.create.call_args[0][1]
+        assert created_record.zone_offset == "+09:00"
+        mock_mark_dirty.assert_called_once()
+        queued_days = mock_mark_dirty.call_args[0][1]
+        assert (source_id, _dt("2026-03-22T23:00:00Z").date()) in queued_days
+        assert (source_id, _dt("2026-03-23T01:00:00Z").date()) in queued_days
+
 
 class TestProviderSleepScore:
     """Samsung sends SleepType.SLEEP_SCORE as a `sleepScore` value on every sleep entry."""

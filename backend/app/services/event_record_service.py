@@ -400,7 +400,7 @@ class EventRecordService(
                 device=record.device_model,
                 start_time=result.start_datetime.isoformat(),
                 end_time=result.end_datetime.isoformat(),
-                zone_offset=record.zone_offset,
+                zone_offset=result.zone_offset,
                 duration_seconds=result.duration_seconds,
                 efficiency_percent=float(eff) if eff is not None else None,
                 stages={
@@ -634,7 +634,7 @@ class EventRecordService(
                 db_session.commit()
                 return adjacent, False, detail
 
-            effective_zone = record.zone_offset or adjacent.zone_offset
+            effective_zone = adjacent.zone_offset or record.zone_offset
             if adjacent.zone_offset is None and effective_zone is not None and adjacent.data_source_id is not None:
                 mark_dirty_days(
                     db_session,

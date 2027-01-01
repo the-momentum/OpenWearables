@@ -15,6 +15,7 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy import event as sa_event
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.integrations.redis_client import get_redis_client
@@ -662,6 +663,148 @@ class TestEventRecordRepository:
         queued = set(get_redis_client().zrange(DIRTY_DAYS_KEY, 0, -1))
         assert f"{stored_a.data_source_id}:{date(2026, 9, 21).isoformat()}" in queued
         assert f"{stored_a.data_source_id}:{date(2026, 9, 22).isoformat()}" in queued
+
+    def test_bulk_create_fills_missing_zone_offset_with_naive_datetimes(
+        self, db: Session, event_repo: EventRecordRepository
+    ) -> None:
+        """Time-keyed bulk_create normalizes naive datetimes so DB conflict lookup never raises KeyError."""
+        user = UserFactory()
+        mapping = DataSourceFactory(user=user, provider="apple", source="apple_health_xml", device_model=None)
+        start_utc = datetime(2026, 9, 21, 16, 0, tzinfo=timezone.utc)
+        end_utc = datetime(2026, 9, 21, 16, 30, tzinfo=timezone.utc)
+
+        first = EventRecordCreate(
+            id=uuid4(),
+            user_id=user.id,
+            data_source_id=mapping.id,
+            source="apple_health_xml",
+            category="workout",
+            type="running",
+            source_name="Apple Watch",
+            duration_seconds=1800,
+            start_datetime=start_utc,
+            end_datetime=end_utc,
+            zone_offset=None,
+        )
+        event_repo.bulk_create(db, [first])
+        db.commit()
+        get_redis_client().delete(DIRTY_DAYS_KEY)
+
+        naive_retry = EventRecordCreate(
+            id=uuid4(),
+            user_id=user.id,
+            data_source_id=mapping.id,
+            source="apple_health_xml",
+            category="workout",
+            type="running",
+            source_name="Apple Watch",
+            duration_seconds=1800,
+            start_datetime=start_utc.replace(tzinfo=None),
+            end_datetime=end_utc.replace(tzinfo=None),
+            zone_offset="+09:00",
+        )
+        stored = event_repo.bulk_create(db, [naive_retry])
+        db.commit()
+
+        assert stored == {}
+        stored_row = db.get(EventRecord, first.id)
+        assert stored_row is not None
+        assert stored_row.zone_offset == "+09:00"
+        queued = set(get_redis_client().zrange(DIRTY_DAYS_KEY, 0, -1))
+        assert f"{mapping.id}:{date(2026, 9, 21).isoformat()}" in queued
+        assert f"{mapping.id}:{date(2026, 9, 22).isoformat()}" in queued
+
+    def test_fill_missing_zone_offset_skips_when_concurrent_writer_already_filled(
+        self, db: Session, event_repo: EventRecordRepository
+    ) -> None:
+        """Stale in-memory records with zone_offset=None must not overwrite an offset committed concurrently."""
+        user = UserFactory()
+        mapping = DataSourceFactory(user=user, provider="apple", source="apple_health_xml")
+        start = datetime(2026, 9, 21, 16, 0, tzinfo=timezone.utc)
+        end = datetime(2026, 9, 21, 16, 30, tzinfo=timezone.utc)
+
+        created = event_repo.create(
+            db,
+            EventRecordCreate(
+                id=uuid4(),
+                user_id=user.id,
+                data_source_id=mapping.id,
+                source="apple_health_xml",
+                category="workout",
+                type="running",
+                source_name="Apple Watch",
+                duration_seconds=1800,
+                start_datetime=start,
+                end_datetime=end,
+                zone_offset=None,
+            ),
+        )
+        stale_record = db.get(EventRecord, created.id)
+        assert stale_record is not None
+        assert stale_record.zone_offset is None
+
+        # Simulate another concurrent transaction setting zone_offset while stale_record still holds None.
+        db.execute(
+            update(EventRecord)
+            .where(EventRecord.id == created.id)
+            .values(zone_offset="+09:00")
+            .execution_options(synchronize_session=False)
+        )
+        get_redis_client().delete(DIRTY_DAYS_KEY)
+
+        assert event_repo.fill_missing_zone_offset(db, stale_record, "+02:00") is False
+        db.commit()
+        db.refresh(stale_record)
+        assert stale_record.zone_offset == "+09:00"
+        assert get_redis_client().zrange(DIRTY_DAYS_KEY, 0, -1) == []
+
+    def test_bulk_create_does_not_queue_dirty_days_when_zone_offset_already_set(
+        self, db: Session, event_repo: EventRecordRepository
+    ) -> None:
+        """bulk_create skips non-null stored offsets without overwriting them or queuing dirty days."""
+        user = UserFactory()
+        mapping = DataSourceFactory(user=user, provider="apple", source="apple_health_xml", device_model=None)
+        start = datetime(2026, 9, 21, 16, 0, tzinfo=timezone.utc)
+        end = datetime(2026, 9, 21, 16, 30, tzinfo=timezone.utc)
+
+        first = EventRecordCreate(
+            id=uuid4(),
+            user_id=user.id,
+            data_source_id=mapping.id,
+            source="apple_health_xml",
+            category="workout",
+            type="running",
+            source_name="Apple Watch",
+            duration_seconds=1800,
+            start_datetime=start,
+            end_datetime=end,
+            zone_offset="+09:00",
+        )
+        event_repo.bulk_create(db, [first])
+        db.commit()
+        get_redis_client().delete(DIRTY_DAYS_KEY)
+
+        retry = EventRecordCreate(
+            id=uuid4(),
+            user_id=user.id,
+            data_source_id=mapping.id,
+            source="apple_health_xml",
+            category="workout",
+            type="running",
+            source_name="Apple Watch",
+            duration_seconds=1800,
+            start_datetime=start,
+            end_datetime=end,
+            zone_offset="+02:00",
+        )
+        stored = event_repo.bulk_create(db, [retry])
+        db.commit()
+
+        assert stored == {}
+        stored_row = db.get(EventRecord, first.id)
+        assert stored_row is not None
+        assert stored_row.zone_offset == "+09:00"
+        assert get_redis_client().zrange(DIRTY_DAYS_KEY, 0, -1) == []
 
     def test_get_records_with_sort_by_duration_asc(self, db: Session, event_repo: EventRecordRepository) -> None:
         """Test sorting event records by duration ascending."""
