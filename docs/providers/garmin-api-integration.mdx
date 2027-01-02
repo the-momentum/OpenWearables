@@ -46,8 +46,18 @@ Open Wearables works with push delivery, so both tiers are supported. Starter do
 Garmin describes both business tiers as intended for organizations (company, university, hospital, research institution, etc.). Individuals who only need their own data should look at the Personal API below.
 
 <Note>
-**Personal API**: Garmin also launched a [Personal API](https://developer.garmin.com/gc-developer-program/personal/personal-api/) that lets individual users access their own Garmin Connect data with a personal API key. It has a different base URL, authentication and endpoints than the business APIs, so **it doesn't work with Open Wearables yet**. We may add support for it in the future.
+**Personal API**: Individuals can import daily summaries manually using the script below. The Personal API uses different authentication and endpoints from Garmin's business APIs; the normal Garmin OAuth connection and automatic sync do not use a personal API key.
 </Note>
+
+## Import personal daily summaries
+
+Create a user in the Open Wearables portal and copy its UUID. From the project directory, run the command below, replacing the UUID with that user's UUID. The prompt hides the personal API key and the script does not save it. Re-run the command to refresh the data; it does not schedule automatic sync.
+
+```bash
+docker compose exec app uv run python scripts/import_garmin_personal.py 7c8b5ff5-195b-4912-9823-a0bd293ec410 --days 30
+```
+
+The script imports up to 365 days of steps, walking/running distance, active and basal calories, resting heart rate, and floors climbed when Garmin provides those values. It does not import sleep or workouts. Garmin's daily summaries use local calendar dates; their timezone offset is not supplied to Open Wearables by this import. If Garmin returns an error, the script reports the HTTP status and stops before importing the fetched days. A successful run prints the number of daily summaries processed.
 
 ## What you need by the end
 
