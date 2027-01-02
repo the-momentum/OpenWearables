@@ -4,6 +4,7 @@ from decimal import Decimal
 from pathlib import Path
 from types import ModuleType
 
+from sqlalchemy import inspect
 from sqlalchemy.orm import Session
 
 from app.integrations.rollup_queue import pop_dirty_days
@@ -41,7 +42,7 @@ def _sample(db: Session, source: DataSource, series_type: SeriesType, value: str
 
 def _value(db: Session, sample: SeriesSample) -> Decimal:
     db.expire_all()
-    return db.get(SeriesSample, (sample.data_source_id, sample.series_type_definition_id, sample.recorded_at)).value
+    return db.get(SeriesSample, inspect(sample).identity).value
 
 
 class TestScaleAppleXmlPercentages:

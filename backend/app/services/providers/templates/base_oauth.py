@@ -273,15 +273,12 @@ class BaseOAuthTemplate(ABC):
         self.redis_client.delete(f"oauth_state:{state}")
 
     def _validate_state(self, state: str) -> tuple[OAuthState, str | None]:
-        """Validates and consumes the OAuth state from Redis."""
+        """Validates and consumes the OAuth state from Redis in one command, so only one callback can use it."""
         redis_key = f"oauth_state:{state}"
-        state_data = self.redis_client.get(redis_key)
+        state_data = self.redis_client.getdel(redis_key)
 
         if not state_data:
             raise InvalidInputError("Invalid or expired state parameter")
-
-        # Delete state immediately (one-time use)
-        self.redis_client.delete(redis_key)
 
         # Redis data can be str or bytes, ensure it's str
         state_data_str: str = state_data.decode("utf-8") if isinstance(state_data, bytes) else str(state_data)

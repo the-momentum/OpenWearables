@@ -22,6 +22,7 @@ from app.repositories.repositories import (
     timeline_key_column,
     utc_bucket_start,
 )
+from app.repositories.series_key import SeriesKey, series_key
 from app.repositories.series_reconcile_repository import NOT_RECONCILED_SOURCE
 from app.schemas.enums import (
     ComputedBy,
@@ -62,51 +63,61 @@ _EDGE_ROWS = {
     for latest in (False, True)
 }
 
-_SAMPLES_OF_PAIR = f"""
-    FROM series_sample s
-    WHERE s.data_source_id = c.source_id AND s.series_type_definition_id = c.type_id
-        AND s.recorded_at >= :lo AND s.recorded_at < :hi
-        AND {sample_day_sql("s")} BETWEEN :first_day AND :last_day
-"""
+
+def _samples_of_pair(key: SeriesKey) -> str:
+    return f"""
+        FROM series_sample s
+        WHERE {key.of_source_id_sql("s", "c.source_id")} AND {key.type_sql("s")} = c.type_id
+            AND s.recorded_at >= :lo AND s.recorded_at < :hi
+            AND {sample_day_sql("s")} BETWEEN :first_day AND :last_day
+    """
+
 
 # Per (series, data source) pair, its days counted from the samples as the rollup would count them: one index
 # range per pair.
-_SAMPLE_DAYS = text(f"""
-    SELECT c.source_id AS data_source_id, c.type_id AS series_type_definition_id, d.*
-    FROM unnest(CAST(:type_ids AS integer[]), CAST(:source_ids AS uuid[])) AS c(type_id, source_id)
-    CROSS JOIN LATERAL (
-        SELECT {sample_day_sql("s")} AS day, sum(s.value) AS sum, avg(s.value) AS avg, min(s.value) AS min,
-            max(s.value) AS max, count(*) AS count, (array_agg(s.value ORDER BY s.recorded_at DESC))[1] AS last,
-            min(s.zone_offset) AS zone_offset
-        {_SAMPLES_OF_PAIR}
-        GROUP BY 1
-    ) d
-""")
+_SAMPLE_DAYS = {
+    key: text(f"""
+        SELECT c.source_id AS data_source_id, c.type_id AS series_type_definition_id, d.*
+        FROM unnest(CAST(:type_ids AS integer[]), CAST(:source_ids AS uuid[])) AS c(type_id, source_id)
+        CROSS JOIN LATERAL (
+            SELECT {sample_day_sql("s")} AS day, sum(s.value) AS sum, avg(s.value) AS avg, min(s.value) AS min,
+                max(s.value) AS max, count(*) AS count, (array_agg(s.value ORDER BY s.recorded_at DESC))[1] AS last,
+                min(s.zone_offset) AS zone_offset
+            {_samples_of_pair(key)}
+            GROUP BY 1
+        ) d
+    """)
+    for key in SeriesKey
+}
 
 # The same, for only the local days in :days: those the rollup has not caught up with.
-_SAMPLE_DAYS_OF = text(f"""
-    SELECT c.source_id AS data_source_id, c.type_id AS series_type_definition_id, d.*
-    FROM unnest(CAST(:type_ids AS integer[]), CAST(:source_ids AS uuid[])) AS c(type_id, source_id)
-    CROSS JOIN LATERAL (
-        SELECT {sample_day_sql("s")} AS day, sum(s.value) AS sum, avg(s.value) AS avg, min(s.value) AS min,
-            max(s.value) AS max, count(*) AS count, (array_agg(s.value ORDER BY s.recorded_at DESC))[1] AS last,
-            min(s.zone_offset) AS zone_offset
-        {_SAMPLES_OF_PAIR} AND {sample_day_sql("s")} = ANY(:days)
-        GROUP BY 1
-    ) d
-""")
+_SAMPLE_DAYS_OF = {
+    key: text(f"""
+        SELECT c.source_id AS data_source_id, c.type_id AS series_type_definition_id, d.*
+        FROM unnest(CAST(:type_ids AS integer[]), CAST(:source_ids AS uuid[])) AS c(type_id, source_id)
+        CROSS JOIN LATERAL (
+            SELECT {sample_day_sql("s")} AS day, sum(s.value) AS sum, avg(s.value) AS avg, min(s.value) AS min,
+                max(s.value) AS max, count(*) AS count, (array_agg(s.value ORDER BY s.recorded_at DESC))[1] AS last,
+                min(s.zone_offset) AS zone_offset
+            {_samples_of_pair(key)} AND {sample_day_sql("s")} = ANY(:days)
+            GROUP BY 1
+        ) d
+    """)
+    for key in SeriesKey
+}
 
 # Per (series, data source) pair, the local day of its first (or last) sample in the range.
 _SAMPLE_EDGES = {
-    latest: text(f"""
+    (key, latest): text(f"""
         SELECT edge.day
         FROM unnest(CAST(:type_ids AS integer[]), CAST(:source_ids AS uuid[])) AS c(type_id, source_id)
         CROSS JOIN LATERAL (
             SELECT {sample_day_sql("s")} AS day
-            {_SAMPLES_OF_PAIR}
+            {_samples_of_pair(key)}
             ORDER BY s.recorded_at {"DESC" if latest else "ASC"} LIMIT 1
         ) edge
     """)
+    for key in SeriesKey
     for latest in (False, True)
 }
 
@@ -217,7 +228,11 @@ class SeriesAggregateRepository:
             stale = pending()
         if from_samples:
             held = {(row.data_source_id, row.series_type_definition_id, day) for row, day in rows}
-            for sample in db_session.execute(_SAMPLE_DAYS, _pair_params(pairs, first_day, last_day)) if pairs else ():
+            for sample in (
+                db_session.execute(_SAMPLE_DAYS[series_key(db_session)], _pair_params(pairs, first_day, last_day))
+                if pairs
+                else ()
+            ):
                 if (sample.data_source_id, sample.series_type_definition_id, sample.day) not in held:
                     rows.append((_sample_day(sample), sample.day))
         elif stale := {
@@ -259,7 +274,9 @@ class SeriesAggregateRepository:
         days = sorted(set().union(*(stale[source_id] for _, source_id in pairs)))
         counted = {
             (sample.data_source_id, sample.series_type_definition_id, sample.day): _sample_day(sample)
-            for sample in db_session.execute(_SAMPLE_DAYS_OF, {**_pair_params(pairs, days[0], days[-1]), "days": days})
+            for sample in db_session.execute(
+                _SAMPLE_DAYS_OF[series_key(db_session)], {**_pair_params(pairs, days[0], days[-1]), "days": days}
+            )
             if sample.day in stale[sample.data_source_id]
         }
         kept: list[tuple[SeriesAggregate | SampleDay, date]] = []
@@ -288,7 +305,12 @@ class SeriesAggregateRepository:
         """The earliest (or latest) local day in the range that holds a sample, None if none does."""
         if not (pairs := self._pairs(db_session, user_id, params, types, source_by_type)):
             return None
-        days = [row.day for row in db_session.execute(_SAMPLE_EDGES[latest], _pair_params(pairs, first_day, last_day))]
+        days = [
+            row.day
+            for row in db_session.execute(
+                _SAMPLE_EDGES[series_key(db_session), latest], _pair_params(pairs, first_day, last_day)
+            )
+        ]
         if not days:
             return None
         return max(days) if latest else min(days)

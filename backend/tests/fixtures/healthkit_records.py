@@ -77,7 +77,7 @@ def stored_samples(
     db.expire_all()
     rows = (
         db.query(SeriesSample)
-        .filter(SeriesSample.series_type_definition_id == get_series_type_id(series_type))
+        .filter(SeriesSample.type_short_id == get_series_type_id(series_type))
         .order_by(SeriesSample.recorded_at)
         .all()
     )

@@ -14,6 +14,7 @@ from .backfill_data_type_coverage_task import backfill_data_type_coverage
 from .classify_sleep_naps_task import classify_sleep_naps
 from .close_stale_sync_runs_task import close_stale_sync_runs
 from .delete_user_webhook_payloads_task import delete_user_webhook_payloads
+from .drop_series_long_key_task import drop_series_long_key
 from .emit_webhook_event_task import emit_webhook_event
 from .extension_events_task import dispatch_extension_events
 from .finalize_stale_sleep_task import finalize_stale_sleeps
@@ -29,6 +30,7 @@ from .garmin.backfill_timeout import (
 from .garmin.backfill_trigger import (
     trigger_backfill_for_type as trigger_garmin_backfill_for_type,
 )
+from .index_series_short_key_task import index_series_short_key
 from .periodic_sync_task import sync_all_users
 from .process_aws_upload_task import complete_and_process_aws_upload, process_aws_upload
 from .process_sdk_upload_task import process_sdk_upload
@@ -72,6 +74,8 @@ __all__ = [
     "classify_sleep_naps",
     "repair_condensed_series",
     "rewrite_series_short_ids",
+    "index_series_short_key",
+    "drop_series_long_key",
     "close_stale_sync_runs",
     "finalize_stale_sleeps",
     "process_sdk_upload",

@@ -1,14 +1,14 @@
 ---
 title: "Android Health Connect SDK"
 sidebarTitle: "Overview"
-description: "Native Kotlin SDK for background sync from Samsung Health and Health Connect. Dual provider support, WorkManager-backed sync, and foreground service."
+description: "Native Kotlin SDK for background sync from Samsung Health and Health Connect. Dual provider support and WorkManager sync without a foreground service."
 keywords: ["android health connect sdk", "samsung health sdk", "android health data sync", "health connect integration"]
 "og:title": "Android Health Connect SDK | Open Wearables"
-"og:description": "Native Kotlin SDK for Samsung Health and Health Connect. WorkManager sync, dual provider support, foreground service."
+"og:description": "Native Kotlin SDK for Samsung Health and Health Connect. WorkManager sync, dual provider support, no foreground service."
 "og:url": "https://docs.openwearables.io/sdk/android"
 "og:type": "article"
 "twitter:title": "Android Health Connect SDK | Open Wearables"
-"twitter:description": "Native Kotlin SDK for Samsung Health and Health Connect. WorkManager sync, dual provider support, foreground service."
+"twitter:description": "Native Kotlin SDK for Samsung Health and Health Connect. WorkManager sync, dual provider support, no foreground service."
 "twitter:card": "summary_large_image"
 ---
 
@@ -25,13 +25,13 @@ This is the **core native implementation** that powers health data sync on Andro
 ## Features
 
 - **Dual Provider Support** - Samsung Health and Health Connect in a single SDK
-- **Background Sync** - Health data syncs via WorkManager with foreground service for reliability
+- **Background Sync** - Health data syncs via WorkManager, without a foreground service or a notification
 - **Resumable Sessions** - Sync sessions survive app restarts
 - **Dual Authentication** - Token-based auth with auto-refresh on 401, or API key authentication
 - **Secure Storage** - Credentials stored in Android EncryptedSharedPreferences
 - **Incremental Updates** - Only syncs new data using anchored queries
 - **Unified Payload** - Consistent data format regardless of provider
-- **Wide Data Support** - Steps, heart rate, workouts, sleep, and more
+- **Wide Data Support** - Steps, heart rate, workouts, sleep, nutrition, women's health, and more
 
 ## Requirements
 
@@ -62,13 +62,13 @@ Then add the `sdk` module in your app's `build.gradle.kts`:
 
 ```kotlin
 dependencies {
-    implementation("com.github.the-momentum.open_wearables_android_sdk:sdk:v0.13.3")
+    implementation("com.github.the-momentum.open_wearables_android_sdk:sdk:v0.14.0")
 }
 ```
 
 ### Android Configuration
 
-The SDK's `AndroidManifest.xml` automatically merges the required permissions and services. However, ensure your app's `build.gradle.kts` has the correct SDK versions:
+The SDK's `AndroidManifest.xml` automatically merges the required permissions. However, ensure your app's `build.gradle.kts` has the correct SDK versions:
 
 ```kotlin
 android {
@@ -116,9 +116,6 @@ The SDK declares these permissions automatically (merged via manifest):
 <Accordion title="Declared permissions">
   | Permission | Purpose |
   |------------|---------|
-  | `FOREGROUND_SERVICE` | Foreground service during sync |
-  | `FOREGROUND_SERVICE_HEALTH` | Health foreground service type |
-  | `POST_NOTIFICATIONS` | Sync notification (Android 13+) |
   | `INTERNET` | Network access |
   | `ACCESS_NETWORK_STATE` | Network monitoring |
   | `health.READ_HEALTH_DATA_IN_BACKGROUND` | Background health data access |
@@ -133,6 +130,12 @@ The SDK declares these permissions automatically (merged via manifest):
   | `health.READ_ACTIVE_CALORIES_BURNED` | Active energy |
   | `health.READ_BASAL_METABOLIC_RATE` | Basal energy |
   | `health.READ_BODY_TEMPERATURE` | Body temperature |
+  | `health.READ_BASAL_BODY_TEMPERATURE` | Basal body temperature |
+  | `health.READ_MENSTRUATION` | Menstrual flow and period |
+  | `health.READ_INTERMENSTRUAL_BLEEDING` | Intermenstrual bleeding (spotting) |
+  | `health.READ_CERVICAL_MUCUS` | Cervical mucus |
+  | `health.READ_OVULATION_TEST` | Ovulation test results |
+  | `health.READ_SEXUAL_ACTIVITY` | Sexual activity |
   | `health.READ_WEIGHT` | Body mass |
   | `health.READ_HEIGHT` | Height |
   | `health.READ_BODY_FAT` | Body fat percentage |
@@ -144,11 +147,41 @@ The SDK declares these permissions automatically (merged via manifest):
   | `health.READ_CYCLING_PEDALING_CADENCE` | Cycling cadence |
   | `health.READ_TOTAL_CALORIES_BURNED` | Total calories burned |
   | `health.READ_HYDRATION` | Water intake |
+  | `health.READ_NUTRITION` | Meals and nutrients |
   | `health.READ_VO2_MAX` | VO2 max |
   | `health.READ_RESPIRATORY_RATE` | Respiratory rate |
   | `health.READ_EXERCISE` | Workouts |
   | `health.READ_SLEEP` | Sleep data |
 </Accordion>
+
+Manifest merging adds all of them to your app. Before you release on Google Play, declare the health permissions your app uses in the Play Console health apps declaration, and remove the rest in your own `AndroidManifest.xml` with `tools:node="remove"`. For example, an app that doesn't read women's health data:
+
+```xml
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.health.READ_BASAL_BODY_TEMPERATURE" tools:node="remove" />
+    <uses-permission android:name="android.permission.health.READ_MENSTRUATION" tools:node="remove" />
+    <uses-permission android:name="android.permission.health.READ_INTERMENSTRUAL_BLEEDING" tools:node="remove" />
+    <uses-permission android:name="android.permission.health.READ_CERVICAL_MUCUS" tools:node="remove" />
+    <uses-permission android:name="android.permission.health.READ_OVULATION_TEST" tools:node="remove" />
+    <uses-permission android:name="android.permission.health.READ_SEXUAL_ACTIVITY" tools:node="remove" />
+
+    <!-- ... -->
+</manifest>
+```
+
+### Upgrade Notes
+
+If you upgrade from 0.13.x to 0.14.0:
+
+- **New health permissions.** The SDK manifest now also declares `READ_NUTRITION`, `READ_MENSTRUATION`, `READ_INTERMENSTRUAL_BLEEDING`, `READ_CERVICAL_MUCUS`, `READ_OVULATION_TEST`, `READ_SEXUAL_ACTIVITY` and `READ_BASAL_BODY_TEMPERATURE`. Declare or remove each one before your next Google Play release.
+- **No foreground service.** The SDK no longer declares `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_HEALTH`, `HIGH_SAMPLING_RATE_SENSORS` and `POST_NOTIFICATIONS`, and no longer needs the Play Console foreground service declaration. WorkManager still adds plain `FOREGROUND_SERVICE` to your merged manifest.
+- **Your own notifications.** If your app posts notifications and relied on the SDK for `POST_NOTIFICATIONS`, declare it in your own manifest. You still have to request it at runtime on Android 13+:
+  ```xml
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  ```
+- **Notification API.** `setSyncNotification()` is deprecated and does nothing, and `NotificationConfig` is removed. Delete both from your code.
 
 ## Quick Start
 
@@ -302,8 +335,18 @@ if (!selected) {
     | `cyclingPedalingCadence` / `cyclingCadence` | Cycling cadence |
     | `totalCaloriesBurned` / `totalEnergy` | Total calories for workout sessions (not stored as a time series) |
     | `water` / `dietaryWater` | Water intake |
+    | `nutrition` / `food` | Meals with their nutrients (energy, protein, carbohydrates, fat, and more) |
+    | `menstrualFlow` | Menstrual flow\* |
+    | `menstrualPeriod` | Menstrual period\* |
+    | `intermenstrualBleeding` | Intermenstrual bleeding (spotting)\* |
+    | `cervicalMucusQuality` | Cervical mucus\* |
+    | `ovulationTestResult` | Ovulation test result\* |
+    | `sexualActivity` | Sexual activity\* |
+    | `basalBodyTemperature` | Basal body temperature\* |
     | `workout` | All workout types with segments, laps, route, samples |
     | `sleep` | Sleep sessions with stages (awake, light, deep, REM) |
+
+    \* Needs an Open Wearables version newer than 0.11.0. Older versions don't store these types.
   </Tab>
   <Tab title="Samsung Health">
     | Type ID | Description |
@@ -322,6 +365,7 @@ if (!selected) {
     | `bmi` | Body Mass Index |
     | `flightsClimbed` | Floors climbed |
     | `water` | Water intake |
+    | `nutrition` / `food` | Meals with their nutrients. Samsung Health has no caffeine, and only vitamins A and C |
     | `workout` | Workouts |
     | `sleep` | Sleep with stages |
   </Tab>
@@ -330,6 +374,8 @@ if (!selected) {
 <Note>
   Health Connect generally supports more data types than Samsung Health. If both are available, Health Connect is recommended for the widest data coverage.
 </Note>
+
+Nutrition and women's health types need Android SDK 0.14.0 or newer.
 
 ## Next Steps
 

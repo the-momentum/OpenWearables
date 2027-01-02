@@ -283,6 +283,22 @@ def create_celery() -> Celery:
             "args": (),
             "kwargs": {},
         },
+        # TODO: Remove with the task once the switch to the short key has shipped. Waits for the rewrite above;
+        # a no-op once the index is ready.
+        "index-series-short-key": {
+            "task": CeleryTask.INDEX_SERIES_SHORT_KEY,
+            "schedule": crontab(minute="*/15"),
+            "args": (),
+            "kwargs": {},
+        },
+        # TODO: Remove with the task once the switch to the short key has shipped. Waits for the index above;
+        # a no-op once the old columns are gone.
+        "drop-series-long-key": {
+            "task": CeleryTask.DROP_SERIES_LONG_KEY,
+            "schedule": crontab(minute="*/15"),
+            "args": (),
+            "kwargs": {},
+        },
         # Safety net: picks the one-off aggregate backfill up again if a run was lost; a no-op once it is done.
         "run-aggregate-backfill": {
             "task": CeleryTask.RUN_AGGREGATE_BACKFILL,

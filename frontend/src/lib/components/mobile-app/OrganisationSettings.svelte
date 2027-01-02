@@ -89,7 +89,7 @@
 <Card
 	icon={Scale}
 	title="Legal documents"
-	description="Shown in the Open Wearables Connect app before a user connects. An organisation that collects other people's health data (a clinic, a coach) should link its own privacy policy, and terms if it has them. A self-hosted instance used only by you does not need to."
+	description="Your own privacy policy and terms, shown in the Open Wearables Connect app before a user connects. Both are optional. With at least one linked, you can require users to accept them before connecting."
 >
 	<form
 		method="POST"

@@ -12,6 +12,7 @@ from app.models import DataSource, SeriesAggregate
 from app.repositories.aggregate_repository import AggregateRepository
 from app.repositories.local_day import OFFSET_REACH, sample_day_sql, utc_midnight
 from app.repositories.repositories import SourceRanking
+from app.repositories.series_key import SeriesKey, series_key
 from app.schemas.enums import (
     ComputedBy,
     PeriodKind,
@@ -75,63 +76,74 @@ def _length(alias: str) -> str:
 
 
 # One index probe per source: which of the user's sources hold a summed sample in the range at all.
-_SOURCES_WITH_SAMPLES = text(f"""
-    SELECT src.id
-    FROM unnest(CAST(:source_ids AS uuid[])) AS src(id)
-    CROSS JOIN LATERAL (
-        SELECT 1 FROM series_sample s
-        WHERE s.data_source_id = src.id AND s.series_type_definition_id = ANY(:type_ids)
-            AND s.recorded_at >= :lo AND s.recorded_at < :hi AND {_mergeable("s")}
-        ORDER BY s.recorded_at LIMIT 1
-    ) probe
-""")
+_SOURCES_WITH_SAMPLES = {
+    key: text(f"""
+        SELECT src.id
+        FROM unnest(CAST(:source_ids AS uuid[])) AS src(id)
+        CROSS JOIN LATERAL (
+            SELECT 1 FROM series_sample s
+            WHERE {key.of_source_id_sql("s", "src.id")} AND {key.type_sql("s")} = ANY(:type_ids)
+                AND s.recorded_at >= :lo AND s.recorded_at < :hi AND {_mergeable("s")}
+            ORDER BY s.recorded_at LIMIT 1
+        ) probe
+    """)
+    for key in SeriesKey
+}
 
 # Each sample counts for the share of its window the union of better-ranked windows (widened by :tolerance, as two
 # apps reading one sensor start their windows seconds apart) leaves uncovered; only days two sources fed come back.
-_MERGE = text(f"""
-    WITH src(id, pos) AS (SELECT * FROM unnest(CAST(:source_ids AS uuid[]), CAST(:positions AS integer[]))),
-    widest AS MATERIALIZED (
-        SELECT s.data_source_id, s.series_type_definition_id, max({_length("s")}) AS seconds
-        FROM series_sample s
-        WHERE s.data_source_id = ANY(CAST(:source_ids AS uuid[])) AND s.series_type_definition_id = ANY(:type_ids)
-            AND s.recorded_at >= CAST(:lo AS timestamptz) - interval '1 day' AND s.recorded_at < :hi
-            AND {_mergeable("s")}
+_MERGE = {
+    key: text(f"""
+        WITH src AS (
+            SELECT ds.id, ds.user_id, ds.short_id, ranked.pos
+            FROM unnest(CAST(:source_ids AS uuid[]), CAST(:positions AS integer[])) AS ranked(id, pos)
+            JOIN data_source ds ON ds.id = ranked.id
+        ),
+        widest AS MATERIALIZED (
+            SELECT src.id AS source_id, {key.type_sql("s")} AS type_id, max({_length("s")}) AS seconds
+            FROM src
+            JOIN series_sample s ON {key.of_source_sql("s", "src")}
+            WHERE {key.type_sql("s")} = ANY(:type_ids)
+                AND s.recorded_at >= CAST(:lo AS timestamptz) - interval '1 day' AND s.recorded_at < :hi
+                AND {_mergeable("s")}
+            GROUP BY 1, 2
+        )
+        SELECT {key.type_sql("x")} AS type_id, {sample_day_sql("x")} AS day,
+            sum(x.value * (1 - least(coalesce(c.covered, 0), w.seconds) / w.seconds)) AS sum,
+            count(*) FILTER (WHERE coalesce(c.covered, 0) < w.seconds) AS count,
+            (array_agg(coalesce(x.zone_offset, '+00:00') ORDER BY x.recorded_at))[1] AS zone_offset
+        FROM src
+        JOIN series_sample x ON {key.of_source_sql("x", "src")}
+        CROSS JOIN LATERAL (SELECT {_length("x")}::numeric AS seconds) w
+        LEFT JOIN LATERAL (
+            SELECT sum(extract(epoch FROM upper(part) - lower(part))) AS covered
+            FROM (
+                SELECT range_agg(tstzrange(
+                    b.recorded_at - :tolerance * interval '1 second',
+                    b.recorded_at + ({_length("b")} + :tolerance) * interval '1 second'
+                )) AS better_windows
+                FROM src better
+                JOIN widest ON widest.source_id = better.id AND widest.type_id = {key.type_sql("x")}
+                JOIN series_sample b ON {key.of_source_sql("b", "better")}
+                    AND {key.type_sql("b")} = {key.type_sql("x")}
+                    AND b.recorded_at < x.recorded_at + (w.seconds + :tolerance) * interval '1 second'
+                    AND b.recorded_at > x.recorded_at - (widest.seconds + :tolerance) * interval '1 second'
+                    AND b.recorded_at + ({_length("b")} + :tolerance) * interval '1 second' > x.recorded_at
+                WHERE better.pos < src.pos AND {_mergeable("b")}
+            ) better
+            CROSS JOIN LATERAL unnest(
+                better.better_windows
+                * tstzmultirange(tstzrange(x.recorded_at, x.recorded_at + w.seconds * interval '1 second'))
+            ) AS part
+        ) c ON true
+        WHERE {key.type_sql("x")} = ANY(:type_ids)
+            AND x.recorded_at >= :lo AND x.recorded_at < :hi
+            AND {_mergeable("x")} AND {sample_day_sql("x")} = ANY(:days)
         GROUP BY 1, 2
-    )
-    SELECT x.series_type_definition_id AS type_id, {sample_day_sql("x")} AS day,
-        sum(x.value * (1 - least(coalesce(c.covered, 0), w.seconds) / w.seconds)) AS sum,
-        count(*) FILTER (WHERE coalesce(c.covered, 0) < w.seconds) AS count,
-        (array_agg(coalesce(x.zone_offset, '+00:00') ORDER BY x.recorded_at))[1] AS zone_offset
-    FROM series_sample x
-    JOIN src ON src.id = x.data_source_id
-    CROSS JOIN LATERAL (SELECT {_length("x")}::numeric AS seconds) w
-    LEFT JOIN LATERAL (
-        SELECT sum(extract(epoch FROM upper(part) - lower(part))) AS covered
-        FROM (
-            SELECT range_agg(tstzrange(
-                b.recorded_at - :tolerance * interval '1 second',
-                b.recorded_at + ({_length("b")} + :tolerance) * interval '1 second'
-            )) AS better_windows
-            FROM src better
-            JOIN widest ON widest.data_source_id = better.id
-                AND widest.series_type_definition_id = x.series_type_definition_id
-            JOIN series_sample b ON b.data_source_id = better.id
-                AND b.series_type_definition_id = x.series_type_definition_id
-                AND b.recorded_at < x.recorded_at + (w.seconds + :tolerance) * interval '1 second'
-                AND b.recorded_at > x.recorded_at - (widest.seconds + :tolerance) * interval '1 second'
-                AND b.recorded_at + ({_length("b")} + :tolerance) * interval '1 second' > x.recorded_at
-            WHERE better.pos < src.pos AND {_mergeable("b")}
-        ) better
-        CROSS JOIN LATERAL unnest(
-            better.better_windows
-            * tstzmultirange(tstzrange(x.recorded_at, x.recorded_at + w.seconds * interval '1 second'))
-        ) AS part
-    ) c ON true
-    WHERE x.data_source_id = ANY(CAST(:source_ids AS uuid[])) AND x.series_type_definition_id = ANY(:type_ids)
-        AND x.recorded_at >= :lo AND x.recorded_at < :hi AND {_mergeable("x")} AND {sample_day_sql("x")} = ANY(:days)
-    GROUP BY 1, 2
-    HAVING count(DISTINCT x.data_source_id) > 1
-""")
+        HAVING count(DISTINCT src.id) > 1
+    """)
+    for key in SeriesKey
+}
 
 # Every reconciled row of the days, so a day one source dropped out of does not keep a merge of two.
 _DELETE_DAYS = text("""
@@ -240,7 +252,7 @@ class SeriesReconcileRepository:
         # The planner overestimates the merge and JIT-compiles it, which costs more than running it.
         db_session.execute(text("SET LOCAL jit = off"))
         rows = db_session.execute(
-            _MERGE,
+            _MERGE[series_key(db_session)],
             {
                 **params,
                 "source_ids": [s.id for s in ordered],
@@ -263,7 +275,7 @@ class SeriesReconcileRepository:
             return set()
         lo, hi = _bounds(sorted(days))
         params = {"lo": lo, "hi": hi, "type_ids": type_ids or _RECONCILED_TYPE_IDS, "source_ids": source_ids}
-        return set(db_session.execute(_SOURCES_WITH_SAMPLES, params).scalars())
+        return set(db_session.execute(_SOURCES_WITH_SAMPLES[series_key(db_session)], params).scalars())
 
     @staticmethod
     def _held_days(

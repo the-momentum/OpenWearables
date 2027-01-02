@@ -177,6 +177,8 @@ The defaults in `.env.example` are development values. Override at least these f
 Replacing an existing `SECRET_KEY` (e.g. one shorter than 32 characters, which no longer starts) signs everyone out, invalidates issued SDK tokens and changes the webhook secrets that default to it: register those webhooks again, update the secret in the Suunto portal, and set the new Garmin webhook URL for every data type in the Garmin portal (see [Garmin API Integration](/providers/garmin-api-integration)).
 It also stops every provider connection from working until the previous `SECRET_KEY` is back: their stored tokens no longer decrypt, and Polar webhooks are rejected (see [Provider token encryption](#provider-token-encryption)).
 
+To use the [Open Wearables Connect](/app/connect) app, set `MOBILE_APP_ENABLED=true`. It is off by default, and available from release 1.0 and in the `nightly` images before it.
+
 `VITE_API_URL` is a frontend variable and is not part of `.env.example`—add it to the same `.env`. For a local trial of this stack, set it to `http://localhost:8000`; in production it is typically the same value as `API_BASE_URL`.
 
 Open Wearables does not use `OTEL_PROPAGATORS`, but FastAPI loads the propagators it lists at startup. If your platform sets it to one that is not installed in the image, such as `b3`, every backend container fails with `ValueError: Propagator b3 not found`. Unset it for these containers.
@@ -290,6 +292,21 @@ After the upgrade that adds short ids to series samples, `celery-beat` starts a 
 While it runs, the `series_sample` table and the write-ahead log (WAL) grow: every rewritten row is written anew, and its old version is freed only once autovacuum reaches it. The table file doesn't shrink afterwards; later writes reuse the freed space. Before upgrading, check that the database has free disk space for this, including WAL kept for replicas or backups.
 
 The job is done when the `data_migration` table has a row named `series_short_ids`; until then each run logs `Short id rewrite: run ended` with the rows it rewrote.
+
+After that, and at least an hour after the upgrade, a second job builds a new unique index on the short ids, without blocking syncs. The hour leaves time to replace every `celery-worker` and `app` of the earlier version: with two unique indexes, their writes can fail when two syncs store the same sample at once. It needs free disk space for the index and for sorting while it builds, and the index stays next to the existing one until the next job drops that one. The job is done when `data_migration` has a row named `series_short_key`; from then on the app finds samples by the new index, without a restart. If the build fails, for example on a full disk, the job removes what it built and tries again a day later.
+
+A third job then compares every sample's short ids with the `data_source_id` and `series_type_definition_id` they replace, and drops those two columns together with the old index and the foreign keys. It reads the whole table in small ranges with a rest after each, and continues where it stopped after a restart. The drop itself takes a fraction of a second; while the job waits for a moment to do it, syncs can pause for up to half a second at a time. If any sample doesn't match, the job keeps the columns, logs an error starting with `Series long key:` and checks again a day later. It is done when `series_sample` has no `data_source_id` column.
+
+Before upgrading, change anything of your own that reads `series_sample` with SQL. A sample's source and user are found by the short ids:
+
+```sql
+SELECT ds.id AS data_source_id, s.type_short_id AS series_type_definition_id, s.recorded_at, s.value
+FROM series_sample s
+JOIN "user" u ON u.short_id = s.user_short_id
+JOIN data_source ds ON ds.user_id = u.id AND ds.short_id = s.source_short_id;
+```
+
+The disk space of the old index is freed at once. The space of the dropped columns is not: new rows are smaller, existing ones keep their size until they are rewritten.
 
 ## Logs
 
